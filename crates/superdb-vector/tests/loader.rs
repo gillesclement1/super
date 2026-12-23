@@ -410,6 +410,29 @@ fn type_only_projection_super() {
     );
 }
 
+/// A projection of a field of super values doesn't need their subtypes, so
+/// it doesn't create them in the query context.
+#[test]
+fn field_projection_super_skips_subtypes() {
+    let frame = new_frame(
+        &Context::new(),
+        "super({x?:1,y?:none::string},<{x:int64}>)\n\
+         super({x?:none::int64,y?:\"foo\"},<{y:string}>)\n",
+    );
+    let has_subtype = |projection: &Projection| {
+        let sctx = Context::new();
+        FrameLoader::new(&sctx, frame.clone())
+            .unwrap()
+            .load(projection)
+            .unwrap();
+        (0..sctx.n_types() as u32)
+            .map(|k| sctx.lookup_type(superdb_vector::types::ID_TYPE_COMPLEX + k))
+            .any(|t| format_type(&t.unwrap()) == "{y:string}")
+    };
+    assert!(!has_subtype(&projection(&["x"])));
+    assert!(has_subtype(&Projection::all()));
+}
+
 #[test]
 fn assert_projection() {
     let sctx = Context::new();

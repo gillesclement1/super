@@ -1313,8 +1313,8 @@ impl FrameLoader {
                 subtypes,
                 ..
             } => {
-                let loader = self.types_loader(subtypes)?;
                 if *all {
+                    let loader = self.types_loader(subtypes)?;
                     let vec = self.project(values, projection)?;
                     return Ok(
                         Super::with_loader(&self.sctx, self.sctx.super_all(), loader, vec).into(),
@@ -1329,6 +1329,7 @@ impl FrameLoader {
                     // of its data so load all of it.
                     projection = &ALL;
                 }
+                let loader = self.types_loader(subtypes)?;
                 // If only the type is needed, the values are projected for
                 // their types and the subtypes are loaded lazily.
                 let vec = self.project(values, projection)?;
