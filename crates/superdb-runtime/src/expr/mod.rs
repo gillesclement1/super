@@ -56,6 +56,7 @@ pub mod dot;
 pub mod downcast;
 pub mod dropper;
 pub mod function;
+pub mod fused;
 pub mod hashkey;
 pub mod index;
 pub mod inexpr;

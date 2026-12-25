@@ -8,6 +8,7 @@
 
 mod aggregate;
 mod db;
+mod fuse;
 mod recordops;
 mod search;
 mod udf;

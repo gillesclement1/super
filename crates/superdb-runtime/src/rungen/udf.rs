@@ -70,6 +70,11 @@ impl Defs {
         (defs, state)
     }
 
+    /// The function `tag` names, if it's a user-defined function.
+    pub(super) fn func(&self, tag: &str) -> Option<&dag::FuncDef> {
+        self.funcs.get(tag)
+    }
+
     /// Whether `tag` names a user-defined function.
     pub(super) fn is_func(&self, tag: &str) -> bool {
         self.funcs.contains_key(tag)
@@ -174,8 +179,12 @@ impl Builder {
         let Some(lambda) = &m.lambda else {
             return Err(Error::new("null expression not allowed"));
         };
+        let fused = self.fuse_lambda(lambda);
         let lambda = self.compile_call(lambda)?;
-        let call = MapCall::new(&self.rctx, e, lambda);
+        let mut call = MapCall::new(&self.rctx, e, lambda);
+        if let Some(f) = fused {
+            call.set_fused(f);
+        }
         Ok(Box::new(match m.depth {
             Some(d) => call.at_depth(d.max(1) as usize),
             None => call,

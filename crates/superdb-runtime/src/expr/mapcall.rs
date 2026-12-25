@@ -29,6 +29,8 @@ pub struct MapCall {
     depth: usize,
     /// Whether it's `map_at`, which also goes through maps.
     at: bool,
+    /// The lambda fused, if it can be (see [`super::fused`]).
+    fused: Option<super::fused::Fused>,
 }
 
 impl MapCall {
@@ -40,7 +42,14 @@ impl MapCall {
             lambda,
             depth: 1,
             at: false,
+            fused: None,
         }
+    }
+
+    /// Sets the fused form of the lambda, tried first on each chunk of
+    /// elements.
+    pub fn set_fused(&mut self, f: super::fused::Fused) {
+        self.fused = Some(f);
     }
 
     /// The call with `f` applied at depth `depth` (`map_at`).
@@ -103,7 +112,13 @@ impl MapCall {
             // intermediate values of a large vector of elements aren't all
             // held at once.
             let lambda = &mut self.lambda;
-            super::chunked::eval_chunks(values, super::chunked::CHUNK_ELEMS, |v| lambda.eval(v))
+            let fused = &mut self.fused;
+            super::chunked::eval_chunks(values, super::chunked::CHUNK_ELEMS, |v| {
+                match fused.as_mut().and_then(|f| f.eval(v)) {
+                    Some(out) => out,
+                    None => lambda.eval(v),
+                }
+            })
         };
         if let Any::Dynamic(d) = &inner {
             inner = merge_into_one(sctx, d.tags.clone(), d.values.clone());

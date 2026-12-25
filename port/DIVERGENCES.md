@@ -6368,3 +6368,25 @@ merging duplicate members.
   (`SearchSorted`), `book/src/super-sql/functions/generics/search_sorted.md`.
   Tests: `search_sorted_insertion_points`, the script test
   `search-sorted.yaml` and the book's examples.
+
+## runtime: a lambda of arithmetic is evaluated in one pass
+
+- What: the lambda of `map` or `map_at`, when its functions (inlined)
+  use only `+ - * / %`, comparisons, `and`, `or`, `!`, unary `-`, `?:`,
+  `round`, `abs`, `sqrt`, `least`, `greatest` and casts to int64 or
+  float64 on paths of the element (fields, literal indexes) and the
+  map's other arguments, is evaluated in one pass over the elements:
+  each operation is a loop over a chunk of 2,048 elements of int64,
+  float64 or bool values, without a vector per operator.  Where a value
+  isn't such a flat vector (a null, an error, a union, another type), or
+  an operation's result would differ from the operators' (an int divided
+  by zero, `-` of the least int64, a NaN compared, a cast out of range,
+  int and float operands mixed), the lambda is evaluated as usual: the
+  results are the same.
+- Why: added in Rust (docs/experimental-spatial-engine.md).  The edge
+  test of the spatial library's point-in-polygon, about 35 ns per edge
+  through the operators, about 15 ns fused.
+- Where: `crates/superdb-runtime/src/expr/fused.rs` (the program),
+  `crates/superdb-runtime/src/rungen/fuse.rs` (inlining),
+  `expr/mapcall.rs` (`set_fused`).  Tests: `edge_test_program`,
+  `falls_back` and the script test `map-fused.yaml`.
