@@ -1,0 +1,28 @@
+# A function of one argument is evaluated once per distinct value of the
+# vector its argument views (the other side of a join, batch after
+# batch), on one thread or several: the results are those of a call per
+# row.  A script test: SUPER_THREADS is an experimental setting.
+script: |
+  super -f bsup -framecap 1000 -o left.bsup -c "values range(25000) | unnest this | values {id:this, k:this % 3}"
+  super -f bsup -o right.bsup -c "values {k:0, g:[1,2,3]}, {k:1, g:[4,5]}, {k:2, g:[]::[int64]}"
+  super -s -c "$(cat q.spq)" > one.sup
+  SUPER_THREADS=4 super -s -c "$(cat q.spq)" > four.sup
+  cmp one.sup four.sup && echo same
+  super -s -c "count() by w | sort w" one.sup
+
+inputs:
+  - name: q.spq
+    data: |
+      fn w(r): ({n:len(r.g), s:coalesce(reduce(r.g, &sum), 0), e:r.g[5]})
+      from left.bsup
+      | join (from right.bsup) as {L, R} on L.k = R.k
+      | values {id:L.id, w:w(R)}
+      | sort id
+
+outputs:
+  - name: stdout
+    data: |
+      same
+      {w:{n:0,s:0,e:error({message:"index out of range",on:5})},count:8333}
+      {w:{n:2,s:9,e:error({message:"index out of range",on:5})},count:8333}
+      {w:{n:3,s:6,e:error({message:"index out of range",on:5})},count:8334}

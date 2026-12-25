@@ -24,6 +24,11 @@ pub struct Context {
     /// The bodies of recursive calls to user-defined functions compiled
     /// while the query runs (see [`Udf`](crate::expr::udf::Udf)).
     udf_bodies: AtomicUsize,
+    /// For each function of one argument (by tag), the vector under the
+    /// views it was last called on and its results on each of that
+    /// vector's values, shared by the copies of the function on all the
+    /// threads (see [`Udf`](crate::expr::udf::Udf)).
+    pub(crate) udf_memo: UdfMemo,
     /// Whether this is a context of [`Context::probe`].
     probing: bool,
     /// What [`Context::flush`] calls (Go's `flushers`).
@@ -34,6 +39,23 @@ pub struct Context {
     /// The query's HTTP client, made when it first sends a request.
     #[cfg(feature = "http")]
     pub(crate) http: std::sync::OnceLock<Arc<crate::http::Client>>,
+}
+
+/// See [`Context::udf_memo`].
+pub(crate) type UdfMemo = Mutex<std::collections::HashMap<String, Arc<MemoEntry>>>;
+
+/// A function's last vector and its results (see [`Context::udf_memo`]).
+pub(crate) struct MemoEntry {
+    /// The vector under the views.
+    pub base: superdb_vector::Any,
+    /// The results on each of its values.
+    pub out: superdb_vector::Any,
+    /// The values the calls that found the function's entries, this one
+    /// and those before it, didn't evaluate.
+    pub saved: std::sync::atomic::AtomicU64,
+    /// The values the function's entries, this one included, were
+    /// evaluated at beyond their views' (and one for each).
+    pub extra: u64,
 }
 
 /// A function that stops work of a query blocked outside the runtime
@@ -56,6 +78,7 @@ impl Context {
             cancel_rx: rx,
             unsupported: Mutex::new(None),
             udf_bodies: AtomicUsize::new(0),
+            udf_memo: UdfMemo::default(),
             probing: false,
             flushers: Mutex::default(),
             cancelers: Mutex::new(Some(Vec::new())),
@@ -78,6 +101,7 @@ impl Context {
             cancel_rx: rx,
             unsupported: Mutex::new(None),
             udf_bodies: AtomicUsize::new(0),
+            udf_memo: UdfMemo::default(),
             probing: true,
             flushers: Mutex::default(),
             cancelers: Mutex::new(Some(Vec::new())),

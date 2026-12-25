@@ -1135,6 +1135,7 @@ runtime/ztests/expr/function/type-constructors.yaml/8  3f4c1dec
 runtime/ztests/expr/function/type-constructors.yaml/9  44da8035
 runtime/ztests/expr/function/typename.yaml  3fadab14
 runtime/ztests/expr/function/typeof.yaml  a6b1341d
+runtime/ztests/expr/function/udf-once-per-value.yaml  0d38c079
 runtime/ztests/expr/function/under.yaml/1  06ee4c31
 runtime/ztests/expr/function/under.yaml/2  83bc725a
 runtime/ztests/expr/function/under.yaml/3  b933f05b

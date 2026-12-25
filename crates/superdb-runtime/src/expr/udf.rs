@@ -89,6 +89,9 @@ pub struct Udf {
     /// call with arguments of the same types reuses it rather than looking
     /// it up in the type context (a hash of the field names and types).
     arg_type: Option<(Vec<superdb_vector::types::Type>, superdb_vector::types::Type)>,
+    /// The function's tag, which names it in the query, for the query's
+    /// memo of functions of one argument (see [`Udf::call_memo`]).
+    tag: Option<String>,
 }
 
 /// A function's body: compiled, or a copy from a pool.
@@ -145,6 +148,7 @@ impl Udf {
             depth,
             body,
             arg_type: None,
+            tag: None,
         }
     }
 
@@ -185,6 +189,164 @@ impl Udf {
 
 impl Function for Udf {
     fn call(&mut self, args: &[Any]) -> Any {
+        if self.params.len() == 1
+            && self.depth <= MAX_STACK_DEPTH
+            && let Some(out) = self.call_memo(&args[0])
+        {
+            return out;
+        }
+        if self.params.len() == 1
+            && self.depth <= MAX_STACK_DEPTH
+            && let Some((distinct, index)) = distinct_slots(&args[0])
+        {
+            // Once per distinct value: the body is a function of its
+            // argument, so equal arguments give equal results.
+            let out = self.call_each(&[distinct]);
+            return superdb_vector::pick(&out, &index);
+        }
+        self.call_each(args)
+    }
+}
+
+/// The distinct values of a vector whose values repeat, as a view of
+/// another vector (after a join, say), a dictionary or a constant shows,
+/// under any names: a vector of each value once, picked from `arg` where
+/// it first occurs, and for each slot the slot of its value in it.
+/// `None` when there's little to gain (fewer than half the slots saved).
+fn distinct_slots(arg: &Any) -> Option<(Any, Vec<u32>)> {
+    let n = arg.len() as usize;
+    if n < 2 {
+        return None;
+    }
+    // The key of each slot: the slot of its value in the vector under.
+    let (keys, nkeys): (std::borrow::Cow<'_, [u32]>, usize) = match superdb_vector::under(arg) {
+        Any::Const(_) => return Some((superdb_vector::pick(arg, &[0]), vec![0; n])),
+        Any::Dict(d) if (d.any.len() as usize) * 2 <= n => (
+            d.index
+                .iter()
+                .map(|&i| u32::from(i))
+                .collect::<Vec<_>>()
+                .into(),
+            d.any.len() as usize,
+        ),
+        Any::View(v) => (v.index.as_slice().into(), v.any.len() as usize),
+        _ => return None,
+    };
+    // A view of a vector much longer than itself (a row of a subquery,
+    // say) is left alone: finding its repeats would cost more than they
+    // save.
+    if nkeys > 4 * n {
+        return None;
+    }
+    let mut first: Vec<u32> = Vec::new();
+    let mut index = Vec::with_capacity(n);
+    let mut pos = vec![u32::MAX; nkeys];
+    for (i, &k) in keys.iter().enumerate() {
+        let p = &mut pos[k as usize];
+        if *p == u32::MAX {
+            *p = first.len() as u32;
+            first.push(i as u32);
+        }
+        index.push(*p);
+    }
+    if first.len() * 2 > n {
+        return None;
+    }
+    Some((superdb_vector::pick(arg, &first), index))
+}
+
+/// The address of the vector `v` holds, to tell whether two views see
+/// the same vector.
+fn vec_addr(v: &Any) -> Option<usize> {
+    fn a<T>(x: &std::sync::Arc<T>) -> Option<usize> {
+        Some(std::sync::Arc::as_ptr(x) as usize)
+    }
+    match v {
+        Any::Int(x) => a(x),
+        Any::Uint(x) => a(x),
+        Any::Float(x) => a(x),
+        Any::Bool(x) => a(x),
+        Any::Bytes(x) => a(x),
+        Any::String(x) => a(x),
+        Any::Record(x) => a(x),
+        Any::Array(x) => a(x),
+        Any::Set(x) => a(x),
+        Any::Map(x) => a(x),
+        Any::Union(x) => a(x),
+        Any::Dynamic(x) => a(x),
+        Any::Named(x) => a(x),
+        Any::Option(x) => a(x),
+        Any::Dict(x) => a(x),
+        Any::Error(x) => a(x),
+        _ => None,
+    }
+}
+
+/// `arg` with the vector under its names replaced by `inner`.
+fn rewrap(arg: &Any, inner: Any) -> Any {
+    match arg {
+        Any::Named(n) => superdb_vector::Named::new(n.typ.clone(), rewrap(&n.any, inner)).into(),
+        _ => inner,
+    }
+}
+
+impl Udf {
+    /// Sets the function's tag, which names it in the query (see
+    /// [`Udf::call_memo`]).
+    pub fn set_tag(&mut self, tag: &str) {
+        self.tag = Some(tag.to_string());
+    }
+
+    /// The function on a view of a vector (the rows of a join's other
+    /// side, batch after batch, say): evaluated once on each value of
+    /// that vector, the first time, and the results picked for this view
+    /// and the next views of the same vector, on every thread.  The
+    /// query keeps the last vector of each function (and so its address
+    /// can't be reused).  `None` for another argument, or a new vector
+    /// not shorter than the view.
+    fn call_memo(&mut self, arg: &Any) -> Option<Any> {
+        let tag = self.tag.as_ref()?;
+        let Any::View(v) = superdb_vector::under(arg) else {
+            return None;
+        };
+        let addr = vec_addr(&v.any)?;
+        let last = lock(&self.rctx.udf_memo).get(tag).cloned();
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        if let Some(m) = &last
+            && vec_addr(&m.base) == Some(addr)
+        {
+            m.saved.fetch_add(u64::from(arg.len()), relaxed);
+            return Some(superdb_vector::pick(&m.out, &v.index));
+        }
+        // A vector shorter than the view (whose values then repeat) is
+        // evaluated whole.  One as long or longer (a branch of a
+        // conditional, the row of a subquery) only while that has paid:
+        // while the calls that found the function's vectors saved at
+        // least the values they were evaluated at beyond their views.
+        let (n, len) = (arg.len(), v.any.len());
+        let (saved, extra) = match &last {
+            Some(m) => (m.saved.load(relaxed), m.extra),
+            None => (0, 0),
+        };
+        if len >= n && (len > n.max(2048) || saved < extra) {
+            return None;
+        }
+        let tag = tag.clone();
+        let out = self.call_each(&[rewrap(arg, v.any.clone())]);
+        let picked = superdb_vector::pick(&out, &v.index);
+        let more = if len >= n { u64::from(len - n) + 1 } else { 0 };
+        let entry = crate::context::MemoEntry {
+            base: v.any.clone(),
+            out,
+            saved: std::sync::atomic::AtomicU64::new(saved),
+            extra: extra + more,
+        };
+        lock(&self.rctx.udf_memo).insert(tag, Arc::new(entry));
+        Some(picked)
+    }
+
+    /// Evaluates the body on the record of `args`, slot by slot.
+    fn call_each(&mut self, args: &[Any]) -> Any {
         let n = args[0].len();
         let sctx = &self.rctx.sctx;
         if self.depth > MAX_STACK_DEPTH {
@@ -214,5 +376,29 @@ impl Function for Udf {
             Record::new(typ, args.to_vec(), n).into()
         };
         self.eval_body(&this)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use superdb_vector::{Int, View};
+
+    fn ints(v: &Any) -> Vec<i64> {
+        (0..v.len())
+            .map(|s| superdb_vector::int_value(v, s))
+            .collect()
+    }
+
+    #[test]
+    fn distinct_slots_of_a_view() {
+        let base: Any = Int::new(superdb::Type::INT64, vec![10, 20, 30]).into();
+        let view: Any = View::new(base.clone(), vec![2, 0, 2, 2, 0, 2]).into();
+        let (distinct, index) = distinct_slots(&view).unwrap();
+        assert_eq!(ints(&distinct), [30, 10]);
+        assert_eq!(index, [0, 1, 0, 0, 1, 0]);
+        // Nothing to gain: every slot distinct.
+        let view: Any = View::new(base, vec![2, 0, 1]).into();
+        assert!(distinct_slots(&view).is_none());
     }
 }

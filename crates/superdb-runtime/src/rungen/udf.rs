@@ -139,7 +139,9 @@ impl Builder {
         self.udf_depths.insert(tag.to_string(), depth);
         let body = self.compile_expr_opt(&f.expr);
         self.udf_depths.remove(tag);
-        Ok(Udf::new(&self.rctx, &f.name, &f.params, depth, body?))
+        let mut udf = Udf::new(&self.rctx, &f.name, &f.params, depth, body?);
+        udf.set_tag(tag);
+        Ok(udf)
     }
 
     /// A builder for compiling the body of a recursive call when it runs:

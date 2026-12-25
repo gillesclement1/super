@@ -6326,3 +6326,31 @@ merging duplicate members.
   `crates/super/src/cli/outputflags.rs`.  Tests:
   `crates/superdb-vector/tests/writer_threads.rs` and the script test
   `bsup/ztests/write-frames-threads.yaml`.
+
+## runtime: a function of one argument is evaluated once per distinct value
+
+- What: a call of a user function of one parameter whose argument views
+  another vector (the rows of a join's other side, say) evaluates the
+  body once on each value of that vector, the first time, and picks the
+  results for that view and the next views of the same vector, on every
+  thread: the query keeps, for each function, the last vector and its
+  results.  A new vector shorter than the view (whose values then
+  repeat) is evaluated whole; one as long or longer, of at most 2,048
+  values or the view's length, only while that has paid (while the
+  calls that found the function's vectors saved at least the values
+  they were evaluated at beyond their views: a branch of a conditional
+  or the row of a subquery, each a new vector, gains nothing).
+  Otherwise, as for a dictionary or a constant, the body is evaluated
+  only at the distinct values of the view when they're at most half of
+  its slots and it views a vector at most 4 times as long; other
+  arguments are evaluated slot by slot, as Go does.
+  The results are those of a call per row: a function's body depends on
+  its argument alone.  Recursive calls (pooled bodies) are left alone.
+- Why: added in Rust (docs/experimental-spatial-engine.md).  A
+  point-in-polygon join of 50,000 points with 1,334 polygons prepares
+  each polygon once (an index of its edges) rather than 50,000 times;
+  `st_area` on such a join, 0.48 s to 0.15 s.
+- Where: `crates/superdb-runtime/src/expr/udf.rs` (`call_memo`,
+  `distinct_slots`), `crates/superdb-runtime/src/context.rs`
+  (`udf_memo`), `rungen/udf.rs` (the tag).  Tests: `distinct_slots_of_a_view`
+  and the script test `udf-once-per-value.yaml`.
