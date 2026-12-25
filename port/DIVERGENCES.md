@@ -6354,3 +6354,17 @@ merging duplicate members.
   `distinct_slots`), `crates/superdb-runtime/src/context.rs`
   (`udf_memo`), `rungen/udf.rs` (the tag).  Tests: `distinct_slots_of_a_view`
   and the script test `udf-once-per-value.yaml`.
+
+## functions: search_sorted is not in Go
+
+- What: the experimental `search_sorted(a, v)` returns the number of
+  elements of the sorted array `a` less than `v`, by binary search (the
+  insertion point before equal elements), for numbers (float64 unless
+  both are int64) and strings.
+- Why: added in Rust (docs/experimental-spatial-engine.md): with a
+  slice, the elements of a range of keys without testing each one (the
+  edges of a polygon's band of rows in the spatial library).
+- Where: `crates/superdb-runtime/src/expr/function/array.rs`
+  (`SearchSorted`), `book/src/super-sql/functions/generics/search_sorted.md`.
+  Tests: `search_sorted_insertion_points`, the script test
+  `search-sorted.yaml` and the book's examples.

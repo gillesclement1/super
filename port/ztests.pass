@@ -1081,6 +1081,7 @@ runtime/ztests/expr/function/regexp-replace.yaml  323007b2
 runtime/ztests/expr/function/replace.yaml  82950a3f
 runtime/ztests/expr/function/reverse.yaml  13b29da6
 runtime/ztests/expr/function/round.yaml  7f0e12e0
+runtime/ztests/expr/function/search-sorted.yaml  af1d43fb
 runtime/ztests/expr/function/some.yaml/1  c4390373
 runtime/ztests/expr/function/some.yaml/2  09519f24
 runtime/ztests/expr/function/some.yaml/3  97030c9c

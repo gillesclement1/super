@@ -132,6 +132,7 @@
             - [pairs](super-sql/functions/generics/pairs.md)
             - [reduce](super-sql/functions/generics/reduce.md)
             - [reverse](super-sql/functions/generics/reverse.md)
+            - [search_sorted](super-sql/functions/generics/search_sorted.md)
             - [some](super-sql/functions/generics/some.md)
             - [under](super-sql/functions/generics/under.md)
             - [unwrap](super-sql/functions/generics/unwrap.md)

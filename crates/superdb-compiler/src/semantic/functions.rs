@@ -30,6 +30,7 @@ pub fn check_new(name: &str, narg: usize) -> Result<(), String> {
         // Not in Go (see port/DIVERGENCES.md).
         "pack" | "range" | "reverse" | "pairs" => (1, 2),
         "reduce" => (2, 3),
+        "search_sorted" => (2, 2),
         "map$args" => (2, -1),
         "map$args_at" => (3, -1),
         "unpack" => (3, 5),

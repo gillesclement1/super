@@ -1,0 +1,21 @@
+# search_sorted with ints, floats, strings, an empty array, values it
+# can't compare and a null.  A script test: search_sorted is not in Go.
+script: |
+  super -s -c "$(cat q.spq)"
+
+inputs:
+  - name: q.spq
+    data: |
+      values {a:[1,3,3,7], v:3}, {a:[1.5,2.5], v:2}, {a:["a","b","d"], v:"c"},
+             {a:[]::[int64], v:5}, {a:[1], v:"x"}, {a:null::[int64], v:1}
+      | values search_sorted(a, v)
+
+outputs:
+  - name: stdout
+    data: |
+      1
+      1
+      2
+      0
+      error({message:"search_sorted: numbers or strings required",on:[1]})
+      null

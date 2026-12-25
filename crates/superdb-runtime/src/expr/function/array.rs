@@ -17,6 +17,11 @@
 //! * `pairs(v)` and `pairs(v, closed)`: the consecutive elements of the
 //!   array or set `v` as two-element arrays, `[[v[0],v[1]],[v[1],v[2]],...]`,
 //!   and, if `closed`, `[v[n-1],v[0]]` last.
+//! * `search_sorted(a, v)`: the number of elements of the sorted array `a`
+//!   less than `v`, found by binary search: where `v` would be inserted to
+//!   keep `a` sorted, before the elements equal to it.  `a` holds numbers
+//!   and `v` is a number (compared as float64 unless both are int64), or
+//!   both are strings (compared byte by byte).
 //! * [`MAP_ARGS`] and [`MAP_ARGS_AT`]: the elements of `v` (at depth `n`
 //!   for the second) paired with the row's other arguments,
 //!   `{e:element,a0:arg0,a1:arg1,...}`, so `map(v, &f, args...)` and
@@ -64,6 +69,7 @@ pub(super) fn lookup(rctx: &Arc<Context>, name: &str) -> Option<Spec> {
         "reduce" => Spec::new(Reduce { rctx, agg: None }, 2, 3),
         "reverse" => Spec::new(Reverse { rctx }, 1, 2),
         "pairs" => Spec::new(Pairs { rctx }, 1, 2),
+        "search_sorted" => Spec::new(SearchSorted { rctx }, 2, 2),
         MAP_ARGS => Spec::new(MapArgs { rctx, depth: false }, 2, -1),
         MAP_ARGS_AT => Spec::new(MapArgs { rctx, depth: true }, 3, -1),
         _ => return None,
@@ -628,6 +634,78 @@ impl Function for Pairs {
     }
 }
 
+/// `search_sorted(a, v)`.
+pub struct SearchSorted {
+    rctx: Arc<Context>,
+}
+
+impl Function for SearchSorted {
+    fn call(&mut self, args: &[Any]) -> Any {
+        let sctx = &self.rctx.sctx;
+        if let Some(vec) = catch_first(sctx, CATCH_ALL, args, "search_sorted") {
+            return vec;
+        }
+        let (vec, index) = unwrap_view_or_const(under(&args[0]));
+        let Any::Array(a) = vec else {
+            return ErrorVec::new_wrapped(sctx, "search_sorted: array required", &args[0]).into();
+        };
+        let (offsets, values) = (&a.offsets, &a.values);
+        let value = &args[1];
+        let num = |k: Kind| matches!(k, Kind::Int | Kind::Uint | Kind::Float);
+        let (ek, vk) = (values.kind(), value.kind());
+        // An empty array's elements may be of any type.
+        let ek = if values.is_empty() { vk } else { ek };
+        let n = args[0].len();
+        let mut out = Vec::with_capacity(n as usize);
+        let base = |row: u32| index.as_ref().map_or(row, |ix| ix[row as usize]) as usize;
+        // The first position in [lo, hi) whose element isn't less than v.
+        let search = |mut lo: u32, mut hi: u32, less: &dyn Fn(u32) -> bool| {
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if less(mid) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        let as_float = |v: &Any, slot: u32| match v.kind() {
+            Kind::Int => superdb_vector::int_value(v, slot) as f64,
+            Kind::Uint => superdb_vector::uint_value(v, slot) as f64,
+            _ => superdb_vector::float_value(v, slot),
+        };
+        for row in 0..n {
+            let b = base(row);
+            let (lo, hi) = (offsets[b], offsets[b + 1]);
+            let at = match (ek, vk) {
+                (Kind::Int, Kind::Int) => {
+                    let x = superdb_vector::int_value(value, row);
+                    search(lo, hi, &|i| superdb_vector::int_value(values, i) < x)
+                }
+                (Kind::String, Kind::String) => {
+                    let x = string_value(value, row);
+                    search(lo, hi, &|i| *string_value(values, i) < *x)
+                }
+                (e, v) if num(e) && num(v) => {
+                    let x = as_float(value, row);
+                    search(lo, hi, &|i| as_float(values, i) < x)
+                }
+                _ => {
+                    return ErrorVec::new_wrapped(
+                        sctx,
+                        "search_sorted: numbers or strings required",
+                        &args[0],
+                    )
+                    .into();
+                }
+            };
+            out.push(i64::from(at - lo));
+        }
+        Int::new(superdb::Type::INT64, out).into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,6 +735,32 @@ mod tests {
         assert_eq!(
             run("reverse", &[&["[1]"], &["0"]]),
             [r#"error({message:"reverse: depth must be an integer from 1 to 32",on:0})"#]
+        );
+    }
+
+    #[test]
+    fn search_sorted_insertion_points() {
+        assert_eq!(
+            run(
+                "search_sorted",
+                &[
+                    &["[1,3,3,7]", "[1,3,3,7]", "[1,3,3,7]", "[]::[int64]"],
+                    &["0", "3", "8", "5"]
+                ]
+            ),
+            ["0", "1", "4", "0"]
+        );
+        assert_eq!(
+            run("search_sorted", &[&["[1.5,2.5]", "[1,2]"], &["2", "1.5"]]),
+            ["1", "1"]
+        );
+        assert_eq!(
+            run("search_sorted", &[&["[\"a\",\"b\",\"d\"]"], &["\"c\""]]),
+            ["2"]
+        );
+        assert_eq!(
+            run("search_sorted", &[&["[1]"], &["\"a\""]]),
+            [r#"error({message:"search_sorted: numbers or strings required",on:[1]})"#]
         );
     }
 
