@@ -6390,3 +6390,18 @@ merging duplicate members.
   `crates/superdb-runtime/src/rungen/fuse.rs` (inlining),
   `expr/mapcall.rs` (`set_fused`).  Tests: `edge_test_program`,
   `falls_back` and the script test `map-fused.yaml`.
+
+## semantic: a function typed as another with the same parameters (Go bug, fixed in Rust)
+
+- What: the checker keeps the type of a user function's body for each
+  record of its arguments' types.  Go keys it by that record alone, so
+  a function whose parameters have the names and types of one checked
+  before gets that one's type: in `fn rec(s): ({y:s}) fn num(s): (s *
+  2.0) fn t(a): ({r:rec(a), b:num(a) < 3.0})`, `num(a)` is typed
+  `{y:float64}` and `t` fails with "type mismatch: {y:float64} <
+  float64".  Rust keys it by the function and the record.
+- Why: a function's type is that of its own body.
+- Where: `crates/superdb-compiler/src/semantic/checker.rs`
+  (`ck_call_func`); Go's `compiler/semantic/checker.go` (`callFunc`).
+  Test: `ztests/compiler/ztests/checker-func-types.yaml`.  Not yet
+  fixed in Go.
