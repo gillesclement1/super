@@ -293,6 +293,8 @@ fn write_frames(rctx: &Context, file: &File, vec: &Any, chunk: usize, rows: bool
     let opts = WriterOpts {
         frame_cap: chunk as u64,
         rows,
+        // (Spills run on the query's own threads already.)
+        encode_threads: 1,
     };
     let mut w = new_writer(BufWriter::new(file), opts);
     let n = vec.len();

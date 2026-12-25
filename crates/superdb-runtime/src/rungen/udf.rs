@@ -74,6 +74,25 @@ impl Defs {
     pub(super) fn is_func(&self, tag: &str) -> bool {
         self.funcs.contains_key(tag)
     }
+
+    /// The functions' definitions, as text, for
+    /// [`Builder::parallel_work`] to search.
+    pub(super) fn funcs_debug(&self) -> String {
+        let mut tags: Vec<_> = self.funcs.keys().collect();
+        tags.sort();
+        tags.iter()
+            .map(|t| format!("{:?}", self.funcs[*t]))
+            .collect()
+    }
+
+    /// Whether the body of the function `tag` is a correlated subquery,
+    /// which runs once per row.
+    pub(super) fn body_is_subquery(&self, tag: &str) -> bool {
+        matches!(
+            self.funcs.get(tag).and_then(|f| f.expr.as_ref()),
+            Some(dag::Expr::SubqueryExpr(s)) if !s.materialized
+        )
+    }
 }
 
 /// The error for building part of a query that has ended.
@@ -125,7 +144,7 @@ impl Builder {
 
     /// A builder for compiling the body of a recursive call when it runs:
     /// it shares this one's query and definitions.
-    fn fork(&self) -> Builder {
+    pub(super) fn fork(&self) -> Builder {
         let mapper = self
             .typedefs
             .as_ref()
@@ -142,6 +161,8 @@ impl Builder {
             deletes: self.deletes.clone(),
             db: self.db.clone(),
             progress: self.progress.clone(),
+            nested: self.nested,
+            binds_names: false,
         }
     }
 
@@ -152,7 +173,11 @@ impl Builder {
             return Err(Error::new("null expression not allowed"));
         };
         let lambda = self.compile_call(lambda)?;
-        Ok(Box::new(MapCall::new(&self.rctx, e, lambda)))
+        let call = MapCall::new(&self.rctx, e, lambda);
+        Ok(Box::new(match m.depth {
+            Some(d) => call.at_depth(d.max(1) as usize),
+            None => call,
+        }))
     }
 
     /// Go's `compileMaterializedScan`: a scan of the materialized query

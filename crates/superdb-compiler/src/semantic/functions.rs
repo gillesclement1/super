@@ -27,6 +27,12 @@ pub fn check_new(name: &str, narg: usize) -> Result<(), String> {
         "coalesce" | "concat" | "greatest" | "least" => (1, -1),
         "compare" | "grok" => (2, 3),
         "join" | "network_of" => (1, 2),
+        // Not in Go (see port/DIVERGENCES.md).
+        "pack" | "range" | "reverse" | "pairs" => (1, 2),
+        "reduce" => (2, 3),
+        "map$args" => (2, -1),
+        "map$args_at" => (3, -1),
+        "unpack" => (3, 5),
         "uuid" | "now" | "pi" => (0, 0),
         "regexp_replace" | "replace" => (3, 3),
         "array_type" | "set_type" | "error_type" | "super_type" | "option_type" | "record_type"

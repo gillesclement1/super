@@ -1,0 +1,26 @@
+# reduce(v, &agg, n) aggregates the elements at depth n.  Not in Go, so
+# a script test.
+script: |
+  super -s -c 'values {s:reduce(this, &sum, 2), c:reduce(this, &collect, 2), n:reduce(this, &count, 3)}' in.sup
+
+inputs:
+  - name: in.sup
+    data: |
+      [[1,2],[3],[]]
+      [[[1,2]],[[3],[4,5]]]
+      map{"a":[1,2],"b":[3]}
+      [1,[2]]
+      [[1],["a"],[2.5]]
+      []::[[int64]]
+      null
+
+outputs:
+  - name: stdout
+    data: |
+      {s:6,c:[1,2,3],n:error({message:"reduce: the elements at depth 3 are not all arrays, sets or maps",on:[[1,2],[3],[]]})}
+      {s:null,c:[[1,2],[3],[4,5]],n:5}
+      {s:6,c:[1,2,3],n:error({message:"reduce: the elements at depth 3 are not all arrays, sets or maps",on:map{"a":[1,2],"b":[3]}})}
+      {s:error({message:"reduce: the elements at depth 2 are not all arrays, sets or maps",on:[1,[2]]}),c:error({message:"reduce: the elements at depth 2 are not all arrays, sets or maps",on:[1,[2]]}),n:error({message:"reduce: the elements at depth 2 are not all arrays, sets or maps",on:[1,[2]]})}
+      {s:error("mixture of string and numeric values"),c:[1,"a",2.5],n:error({message:"reduce: the elements at depth 3 are not all arrays, sets or maps",on:[[1],["a"],[2.5]]})}
+      {s:null,c:[],n:0}
+      {s:null,c:null,n:null}

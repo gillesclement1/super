@@ -414,7 +414,7 @@ fn slot_numbers(vec: &Any) -> Vec<u32> {
 /// `consume` gets the range of the run's positions among the slots and
 /// its values.  An argument in a [`NoRip`](superdb_vector::NoRip) goes to
 /// `consume` whole.  Stops at the first error `consume` returns.
-fn consume_in_order(
+pub(crate) fn consume_in_order(
     arg: &Any,
     slots: Option<&[u32]>,
     mut consume: impl FnMut(std::ops::Range<usize>, &Any) -> Result<()>,

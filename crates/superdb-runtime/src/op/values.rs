@@ -27,16 +27,38 @@ impl Puller for Values {
             let Some(val) = self.parent.pull(done)? else {
                 return Ok(None);
             };
-            let mut vals: Vec<Any> = self.exprs.iter_mut().map(|e| e.eval(&val)).collect();
-            let out = match vals.len() {
-                0 => continue,
-                1 => vals.pop().expect("one value"),
-                _ => interleave(vals),
-            };
-            if let Some(out) = drop_plain_nones(out) {
+            if let Some(out) = values_of(&mut self.exprs, &val) {
                 return Ok(Some(out));
             }
         }
+    }
+}
+
+/// The output of `exprs` for `val`, or `None` if it's empty.
+fn values_of(exprs: &mut [BoxEval], val: &Any) -> Option<Any> {
+    let mut vals: Vec<Any> = exprs.iter_mut().map(|e| e.eval(val)).collect();
+    let out = match vals.len() {
+        0 => return None,
+        1 => vals.pop().expect("one value"),
+        _ => interleave(vals),
+    };
+    drop_plain_nones(out)
+}
+
+/// The work of a values operator, for [`Parallel`](super::parallel::Parallel).
+pub struct ValuesWork {
+    exprs: Vec<BoxEval>,
+}
+
+impl ValuesWork {
+    pub fn new(exprs: Vec<BoxEval>) -> ValuesWork {
+        ValuesWork { exprs }
+    }
+}
+
+impl super::parallel::BatchFn for ValuesWork {
+    fn apply(&mut self, vec: &Any) -> Option<Any> {
+        values_of(&mut self.exprs, vec)
     }
 }
 

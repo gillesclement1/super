@@ -470,6 +470,7 @@ impl<'a> Dagen<'a> {
             Expr::MapCall(e) => dag::MapCallExpr {
                 expr: Some(self.expr(&e.expr)),
                 lambda: Some(self.call(&e.lambda)),
+                depth: (e.depth > 0).then_some(e.depth as i64),
             }
             .into(),
             Expr::Map(e) => dag::MapExpr {

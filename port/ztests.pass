@@ -53,6 +53,8 @@ bsup/ztests/type-change.yaml  06df22e0
 bsup/ztests/typedef.yaml  e5938304
 bsup/ztests/union.yaml  e20c5138
 bsup/ztests/vals.yaml  e5fd49e8
+bsup/ztests/write-frames-threads.yaml  cb9f6a20
+bsup/ztests/zonemap-pruning-calls.yaml  97e08b6d
 bsup/ztests/zonemap-pruning.yaml/1  7ce2088e
 bsup/ztests/zonemap-pruning.yaml/10  4fb80170
 bsup/ztests/zonemap-pruning.yaml/2  87215a0f
@@ -511,6 +513,7 @@ compiler/ztests/pragma-index-base-index.yaml  665857dc
 compiler/ztests/pragma-index-base-slice.yaml  7213a9d4
 compiler/ztests/pragma-index-base-substring.yaml  8d001c67
 compiler/ztests/pragma.yaml  4cf38849
+compiler/ztests/prune-decls.yaml  185dfaf4
 compiler/ztests/pruner-in.yaml  3254f81c
 compiler/ztests/pruner-regexp.yaml  6fd7f7da
 compiler/ztests/pruner.yaml  717cc3cb
@@ -838,6 +841,8 @@ runtime/ztests/expr/cast/uint.yaml/1  3a9f4aa2
 runtime/ztests/expr/cast/uint.yaml/2  8b643436
 runtime/ztests/expr/cast/union-best-match.yaml  ac7b7f0f
 runtime/ztests/expr/cast/union-nested-named.yaml  38dc1dff
+runtime/ztests/expr/chunked/map-chunks.yaml  2ee40303
+runtime/ztests/expr/chunked/udf-subquery.yaml  cbb82c7c
 runtime/ztests/expr/compare-array.yaml/1  66f6c908
 runtime/ztests/expr/compare-array.yaml/2  ee460037
 runtime/ztests/expr/compare-array.yaml/3  825251e4
@@ -1035,6 +1040,13 @@ runtime/ztests/expr/function/length.yaml/2  e5619327
 runtime/ztests/expr/function/levenshtein.yaml  f913b4d2
 runtime/ztests/expr/function/log.yaml  52ddcbf0
 runtime/ztests/expr/function/lower.yaml  0c0493e7
+runtime/ztests/expr/function/map-args-merge.yaml  bf842861
+runtime/ztests/expr/function/map-args.yaml/1  0592db82
+runtime/ztests/expr/function/map-args.yaml/2  041b9f7e
+runtime/ztests/expr/function/map-at-in-function.yaml  426dcdb4
+runtime/ztests/expr/function/map-at.yaml/1  50d1e7ea
+runtime/ztests/expr/function/map-at.yaml/2  11add988
+runtime/ztests/expr/function/map-view.yaml  85f87f72
 runtime/ztests/expr/function/nameof.yaml  cfa0ba3d
 runtime/ztests/expr/function/nest_dotted.yaml/1  c2625510
 runtime/ztests/expr/function/nest_dotted.yaml/2  10bd13ad
@@ -1050,6 +1062,9 @@ runtime/ztests/expr/function/ok.yaml/5  c7aa8619
 runtime/ztests/expr/function/ok.yaml/6  2bd77fc6
 runtime/ztests/expr/function/optionize.yaml/1  a2f0d6dd
 runtime/ztests/expr/function/optionize.yaml/2  33b6ab49
+runtime/ztests/expr/function/pack.yaml/1  6ef49cab
+runtime/ztests/expr/function/pack.yaml/2  afeb1dfa
+runtime/ztests/expr/function/pairs.yaml  c9833e65
 runtime/ztests/expr/function/parse-sup.yaml/1  4dbeff0b
 runtime/ztests/expr/function/parse-sup.yaml/2  453e3fee
 runtime/ztests/expr/function/parse-uri.yaml  94e5bba7
@@ -1058,8 +1073,13 @@ runtime/ztests/expr/function/paths.yaml/2  38184777
 runtime/ztests/expr/function/paths.yaml/3  80fc24eb
 runtime/ztests/expr/function/position.yaml  a811a9ff
 runtime/ztests/expr/function/pow.yaml  600cce45
+runtime/ztests/expr/function/range.yaml  ce45c4ef
+runtime/ztests/expr/function/reduce-depth.yaml  d6b7aef3
+runtime/ztests/expr/function/reduce.yaml/1  d1a5202a
+runtime/ztests/expr/function/reduce.yaml/2  3671c791
 runtime/ztests/expr/function/regexp-replace.yaml  323007b2
 runtime/ztests/expr/function/replace.yaml  82950a3f
+runtime/ztests/expr/function/reverse.yaml  13b29da6
 runtime/ztests/expr/function/round.yaml  7f0e12e0
 runtime/ztests/expr/function/some.yaml/1  c4390373
 runtime/ztests/expr/function/some.yaml/2  09519f24
@@ -1127,6 +1147,10 @@ runtime/ztests/expr/function/unflatten.yaml/2  34ce7f21
 runtime/ztests/expr/function/unflatten.yaml/3  d9d4cd2d
 runtime/ztests/expr/function/unflatten.yaml/4  49310ca1
 runtime/ztests/expr/function/unflatten.yaml/5  648f1cc0
+runtime/ztests/expr/function/unpack-edges.yaml  91fa2aa0
+runtime/ztests/expr/function/unpack.yaml/1  4338cc76
+runtime/ztests/expr/function/unpack.yaml/2  fff8a07a
+runtime/ztests/expr/function/unpack.yaml/3  fbec5cac
 runtime/ztests/expr/function/upcast.yaml/1  00d13467
 runtime/ztests/expr/function/upcast.yaml/2  4f669abe
 runtime/ztests/expr/function/upcast.yaml/3  817be537
@@ -1162,6 +1186,7 @@ runtime/ztests/expr/in.yaml/3  6994f0ab
 runtime/ztests/expr/in.yaml/4  f29028a2
 runtime/ztests/expr/in.yaml/5  f1199e88
 runtime/ztests/expr/index-deunion-vector.yaml  f51827e8
+runtime/ztests/expr/index-empty.yaml  a1cdcb7e
 runtime/ztests/expr/index-type.yaml/1  30ca9e1c
 runtime/ztests/expr/index-type.yaml/2  ebbb008e
 runtime/ztests/expr/index-type.yaml/3  558c3233
@@ -1562,6 +1587,7 @@ runtime/ztests/op/optional-fields.yaml/2  87829052
 runtime/ztests/op/optional-fields.yaml/3  8580fa47
 runtime/ztests/op/optional-fields.yaml/4  01808e96
 runtime/ztests/op/output-subquery.yaml  0f87ba0a
+runtime/ztests/op/parallel/values-where.yaml  18ac7ee3
 runtime/ztests/op/pass.yaml  313fd2e7
 runtime/ztests/op/put-1.yaml  597cdece
 runtime/ztests/op/put-2.yaml  3e623b25

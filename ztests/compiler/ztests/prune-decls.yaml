@@ -1,0 +1,34 @@
+# Declarations a query can't reach aren't parsed (not in Go): the results
+# are the same, and a syntax error anywhere is still reported where Go
+# reports it, from the full text.  Script tests.
+script: |
+  super -s -I lib.spq -c 'values f(1), g(2)'
+  ! super -s -I bad.spq -c 'values f(1)'
+
+inputs:
+  - name: lib.spq
+    data: |
+      -- a library
+      const K = 10
+      fn f(x): ( h(x) + K )
+      fn h(y): ( y * 2 )
+      fn unused(z): (
+        z / 0
+      )
+      op o a: ( values a )
+      fn g(w): ( [w, w] )
+  - name: bad.spq
+    data: |
+      fn f(x): ( x + 1 )
+      fn broken(y): ( y + )
+
+outputs:
+  - name: stdout
+    data: |
+      12
+      [2,2]
+  - name: stderr
+    data: |
+      parse error in bad.spq at line 2, column 21:
+      fn broken(y): ( y + )
+                      === ^ ===

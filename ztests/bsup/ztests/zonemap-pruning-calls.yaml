@@ -1,0 +1,29 @@
+# The zone-map pruner sees through calls of user functions whose arguments
+# are fields and literals, folding the arithmetic of number literals
+# (not in Go).
+script: |
+  seq 30 | super -inputcap=10 -framecap=10 -o t.bsup -c 'values {b:{lo:this::float64, hi:this::float64 + 0.5}}' -
+  echo "=== near(b, 27.0, 1.0)" >&2
+  super -s -stats -c "$(cat q.spq)" t.bsup
+  echo "=== not a literal" >&2
+  super -s -stats -c "fn over(b, x): b.lo > x
+  where over(b, len(b) * 1.0) | count()" t.bsup
+
+inputs:
+  - name: q.spq
+    data: |
+      fn overlaps(b, lo, hi): b.hi >= lo and b.lo <= hi
+      fn near(b, x, d): overlaps(b, x - d, x + d)
+      where near(b, 27.0, 1.0) | count()
+
+outputs:
+  - name: stdout
+    data: |
+      3
+      28
+  - name: stderr
+    regexp: |
+      === near\(b, 27.0, 1.0\)
+      .*frames_scanned:1,.*frames_skipped_meta_filter:2,.*
+      === not a literal
+      .*frames_scanned:3,.*frames_skipped_meta_filter:0,.*

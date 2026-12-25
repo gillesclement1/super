@@ -163,6 +163,8 @@ go_struct! {
     pub struct MapCallExpr [kind] {
         pub expr: Option<Expr> => "expr",
         pub lambda: Option<CallExpr> => "lambda",
+        /// `map_at`'s depth, absent for `map` (not in Go).
+        pub depth: Option<i64> => "depth",
     }
 }
 

@@ -17,6 +17,17 @@ use super::{Translator, bad_type, functions};
 use crate::ast::{self, Loc};
 use superdb_dag::Uuid;
 
+/// The built-in that `map(v, &f, args...)` pairs the elements of `v` with
+/// `args` through (the runtime's `function::array::MAP_ARGS`).
+pub const MAP_ARGS: &str = "map$args";
+
+/// The built-in that `map_at(v, n, &f, args...)` pairs the elements at
+/// depth `n` of `v` with `args` through (`function::array::MAP_ARGS_AT`).
+pub const MAP_ARGS_AT: &str = "map$args_at";
+
+/// The deepest `map_at`, `reduce` and `reverse` go.
+pub const MAX_DEPTH: i64 = 32;
+
 impl Translator {
     pub fn expr(&mut self, e: &ast::Expr, in_type: &Type) -> (sem::Expr, Type) {
         super::grow(|| self.expr_inner(e, in_type))
@@ -1390,6 +1401,8 @@ impl Translator {
                 );
             }
             "map" => return self.sem_map_call(call, args, arg_types),
+            "map_at" => return self.sem_map_at_call(call, args, arg_types),
+            "reduce" => return self.sem_reduce_call(call, args),
             "grep" => {
                 if let Err(err) = functions::check_arg_count(nargs, 2, 2) {
                     self.error(call.loc, err);
@@ -1451,47 +1464,223 @@ impl Translator {
         Some(self.new_subquery_expr(call.loc, false, false, user_op, &typ))
     }
 
+    /// `map(v, &f)` and `map(v, &f, args...)`.  With extra arguments, `f`
+    /// is called on each element and the row's values of `args`: `v`
+    /// becomes a call of [`MAP_ARGS`], which pairs each element `e` with
+    /// the arguments `a0`, `a1`, ..., and `f` is called on `this.e`,
+    /// `this.a0`, `this.a1`, ...  (Extra arguments are not in Go.)
     fn sem_map_call(
         &mut self,
         call: &ast::CallExpr,
         args: Vec<sem::Expr>,
         arg_types: Vec<Type>,
     ) -> (sem::Expr, Type) {
-        if args.len() != 2 {
+        if args.len() < 2 {
             self.error(call.loc, "map requires two arguments");
             return (sem::Expr::bad(), self.unknown());
         }
+        self.sem_map_depth(call, 1, 1, args, arg_types)
+    }
+
+    /// `map_at(v, n, &f, args...)`: `f` called on the elements at depth
+    /// `n` of `v` (1 is `v`'s elements, as `map`; 2 the elements of
+    /// those; ...), arrays, sets and the values of maps above them kept as
+    /// they are.  `n` is a constant.  (Not in Go.)
+    fn sem_map_at_call(
+        &mut self,
+        call: &ast::CallExpr,
+        mut args: Vec<sem::Expr>,
+        mut arg_types: Vec<Type>,
+    ) -> (sem::Expr, Type) {
+        if args.len() < 3 {
+            self.error(call.loc, "map_at requires three arguments");
+            return (sem::Expr::bad(), self.unknown());
+        }
+        let depth = self.must_eval_positive_integer(&call.args[1]);
+        if !(1..=MAX_DEPTH).contains(&depth) {
+            self.error(
+                call.args[1].loc(),
+                format!("map_at: depth must be an integer from 1 to {MAX_DEPTH}"),
+            );
+            return (sem::Expr::bad(), self.unknown());
+        }
+        args.remove(1);
+        arg_types.remove(1);
+        self.sem_map_depth(call, depth as usize, 2, args, arg_types)
+    }
+
+    /// `map` and `map_at` once the depth is known: `args` are the value,
+    /// the function and the extra arguments; `fpos` is the function's
+    /// position in `call`.
+    fn sem_map_depth(
+        &mut self,
+        call: &ast::CallExpr,
+        depth: usize,
+        fpos: usize,
+        args: Vec<sem::Expr>,
+        arg_types: Vec<Type>,
+    ) -> (sem::Expr, Type) {
+        let name = if depth == 1 && fpos == 1 {
+            "map"
+        } else {
+            "map_at"
+        };
         let sem::Expr::FuncRef(r) = &args[1] else {
-            self.error(call.loc, "second argument to map must be a function");
+            self.error(
+                call.loc,
+                format!(
+                    "{} argument to {name} must be a function",
+                    if fpos == 1 { "second" } else { "third" }
+                ),
+            );
             return (sem::Expr::bad(), self.unknown());
         };
-        let Some(elem_type) = self.ck_map_elem_type(&arg_types[0]) else {
-            self.error(call.loc, "map expression must be an array or set");
-            return (sem::Expr::bad(), self.unknown());
+        let mut elem_type = arg_types[0].clone();
+        for _ in 0..depth {
+            let t = if fpos == 1 {
+                self.ck_map_elem_type(&elem_type)
+            } else {
+                self.map_elem_type(&elem_type)
+            };
+            let Some(t) = t else {
+                self.error(
+                    call.loc,
+                    format!("{name} expression must be an array or set"),
+                );
+                return (sem::Expr::bad(), self.unknown());
+            };
+            elem_type = t;
+        }
+        let loc = call.args[fpos].loc();
+        let nextra = args.len() - 2;
+        let (map_args, map_types) = if nextra == 0 {
+            (vec![sem::new_this(loc, Vec::new())], vec![elem_type])
+        } else {
+            let mut a = vec![sem::new_this(loc, sem::new_chain(&["e"]))];
+            let mut t = vec![elem_type];
+            for k in 0..nextra {
+                a.push(sem::new_this(loc, sem::new_chain(&[format!("a{k}")])));
+                t.push(arg_types[2 + k].clone());
+            }
+            (a, t)
         };
-        let map_args = vec![sem::new_this(call.args[1].loc(), Vec::new())];
-        let map_types = vec![elem_type];
         self.push_errs();
-        let (e, typ) = self.resolve_call(call.args[1].loc(), &r.id.clone(), map_args, &map_types);
+        let (e, typ) = self.resolve_call(loc, &r.id.clone(), map_args, &map_types);
         let errs = self.pop_errs();
         for err in errs {
-            self.error(err.loc, format!("in function called from map: {}", err.err));
+            self.error(
+                err.loc,
+                format!("in function called from {name}: {}", err.err),
+            );
         }
-        let rt = self.ck_map_result_type(&arg_types[0], &typ);
+        let rt = self.map_depth_result_type(&arg_types[0], &typ, depth);
         let mut args = args;
         if let sem::Expr::Call(call_expr) = &e {
             let call_expr = call_expr.clone();
-            let expr = args.swap_remove(0);
+            let extras: Vec<sem::Expr> = args.drain(2..).collect();
+            let mut expr = args.swap_remove(0);
+            if !extras.is_empty() {
+                let mut a = vec![expr];
+                if fpos != 1 {
+                    a.push(sem::new_literal(
+                        call.loc,
+                        &Value::Int64(depth as i64),
+                        &Type::INT64,
+                        Some(&self.defs),
+                    ));
+                    a.extend(extras);
+                    expr = sem::new_call(call.loc, MAP_ARGS_AT, a);
+                } else {
+                    a.extend(extras);
+                    expr = sem::new_call(call.loc, MAP_ARGS, a);
+                }
+            }
             return (
                 sem::Expr::MapCall(sem::MapCallExpr {
                     node: call.loc,
                     expr: Box::new(expr),
                     lambda: call_expr,
+                    depth: if fpos == 1 { 0 } else { depth },
                 }),
                 rt,
             );
         }
         (e, rt)
+    }
+
+    /// The type of `map_at(v, depth, &f)` for `v` of type `typ` and `f`
+    /// giving `elem`.
+    fn map_depth_result_type(&mut self, typ: &Type, elem: &Type, depth: usize) -> Type {
+        let r = if depth <= 1 {
+            elem.clone()
+        } else {
+            let Some(inner) = self.map_elem_type(typ) else {
+                return Type::ANY;
+            };
+            if inner == Type::ANY {
+                return Type::ANY;
+            }
+            self.map_depth_result_type(&inner, elem, depth - 1)
+        };
+        if let Type::Map(m) = typ {
+            let k = m.0.clone();
+            return self.sctx.lookup_type_map(&k, &r);
+        }
+        self.ck_map_result_type(typ, &r)
+    }
+
+    /// The type of the elements `map_at` reaches in a value of type `typ`:
+    /// an array's or set's elements, a map's values.
+    fn map_elem_type(&mut self, typ: &Type) -> Option<Type> {
+        if let Type::Map(m) = typ {
+            return Some(m.1.clone());
+        }
+        self.ck_map_elem_type(typ)
+    }
+
+    /// `reduce(v, &agg)`: the aggregate function `agg` over the elements
+    /// of each array or set, as a call of the built-in `reduce` with the
+    /// aggregate's name.  (Not in Go.)
+    fn sem_reduce_call(&mut self, call: &ast::CallExpr, args: Vec<sem::Expr>) -> (sem::Expr, Type) {
+        if args.len() != 2 && args.len() != 3 {
+            self.error(call.loc, "reduce requires two or three arguments");
+            return (sem::Expr::bad(), self.unknown());
+        }
+        let agg = match &args[1] {
+            sem::Expr::FuncRef(r)
+                if functions::is_agg_func(&r.id) && functions::agg_num_params(&r.id) == 0 =>
+            {
+                r.id.clone()
+            }
+            _ => {
+                self.error(
+                    call.args[1].loc(),
+                    "second argument to reduce must be an aggregate function, as in &sum",
+                );
+                return (sem::Expr::bad(), self.unknown());
+            }
+        };
+        let mut args = args;
+        let v = args.swap_remove(0);
+        let name = self.literal_string(call.args[1].loc(), &agg);
+        let mut cargs = vec![v, name];
+        if call.args.len() == 3 {
+            let depth = self.must_eval_positive_integer(&call.args[2]);
+            if !(1..=MAX_DEPTH).contains(&depth) {
+                self.error(
+                    call.args[2].loc(),
+                    format!("reduce: depth must be an integer from 1 to {MAX_DEPTH}"),
+                );
+                return (sem::Expr::bad(), self.unknown());
+            }
+            cargs.push(sem::new_literal(
+                call.args[2].loc(),
+                &Value::Int64(depth),
+                &Type::INT64,
+                Some(&self.defs),
+            ));
+        }
+        (sem::new_call(call.loc, "reduce", cargs), Type::ANY)
     }
 
     fn sem_extract_expr(

@@ -1,0 +1,27 @@
+# The column frames of a BSUP output are encoded on SUPER_THREADS threads
+# and written in order: the bytes of one thread, which are Go's.  A script
+# test: SUPER_THREADS is an experimental setting.
+script: |
+  super -f bsup -framecap 7 -o one.bsup -c "$(cat q.spq)"
+  SUPER_THREADS=1 super -f bsup -framecap 7 -o one-t.bsup -c "$(cat q.spq)"
+  SUPER_THREADS=4 super -f bsup -framecap 7 -o four.bsup -c "$(cat q.spq)"
+  SUPER_THREADS=0 super -f bsup -framecap 7 -o all.bsup -c "$(cat q.spq)"
+  cmp one.bsup one-t.bsup && cmp one.bsup four.bsup && cmp one.bsup all.bsup && echo same
+  super -s -c "count()" four.bsup
+  super -s -c "tail 2" four.bsup
+
+inputs:
+  - name: q.spq
+    data: |
+      values range(1000)
+      | unnest this
+      | values this % 3 == 0 ? {i:this, g:[[this * 0.5, this * 0.25], [this * 1.5, -this * 0.75]]}
+        : this % 3 == 1 ? f"s{this}" : this
+
+outputs:
+  - name: stdout
+    data: |
+      same
+      1000
+      998
+      {i:999,g:[[499.5,249.75],[1498.5,-749.25]]}

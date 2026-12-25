@@ -6215,3 +6215,114 @@ merging duplicate members.
   `crates/superdb-vector/src/bsup/writer.rs`,
   `crates/superdb-wasm/src/lib.rs` and `typer.rs`; the tests in
   `crates/superdb-wasm/tests/api.mjs`.
+
+## functions: pack and unpack are not in Go
+
+- What: the experimental `pack(v[, order])` and
+  `unpack(b, offset, <T>[, order[, counts]])`, which convert between values
+  and bytes in the binary layout of their type, exist in Rust only, so Go
+  rejects their queries with "no such function".
+- Why: added in Rust (docs/experimental-spatial-engine.md).
+- Where: `crates/superdb-runtime/src/expr/function/binary.rs`.  Their
+  ztests are script tests.
+
+## functions: range, reduce and map with arguments are not in Go
+
+- What: the experimental `range(n)`, `range(start, end)`, `reduce(v, &agg)`
+  (an aggregate function over the elements of an array or set) and
+  `map(v, &f, args...)` (f called on each element and the row's values of
+  `args`) exist in Rust only.  Go rejects the first two with "no such
+  function" and `map` with more than two arguments.
+- Why: added in Rust (docs/experimental-spatial-engine.md).
+- Where: `crates/superdb-runtime/src/expr/function/array.rs`, the
+  semantic pass's `sem_map_call` and `sem_reduce_call`.  Their ztests are
+  script tests.
+
+## runtime: values and where run on several threads
+
+- What: `values` and `where` outside of subqueries, with expressions
+  that have no state, evaluate costly vectors on several threads and
+  output the results in input order (the output is Go's).
+  It is off unless `SUPER_THREADS` sets the number of threads (0 for
+  the CPUs, up to 16).
+- Why: added in Rust (docs/experimental-spatial-engine.md).
+- Where: `crates/superdb-runtime/src/op/parallel.rs` and
+  `Builder::parallel_work`.  Its ztest is a script test.
+
+## optimizer: the zone-map pruner sees through calls of user functions
+
+- What: in a filter pushed into a scan, a call of a user function whose
+  arguments are fields and literals is inlined for the zone-map pruner
+  (the filter itself is unchanged), with the arithmetic of number
+  literals folded, so `where near(b, 27.0, 1.0)` prunes like the
+  comparisons in `near`'s body.  Go doesn't prune on calls.
+- Why: added in Rust (docs/experimental-spatial-engine.md).
+- Where: `crates/superdb-compiler/src/optimizer/inline.rs`; its ztest is
+  `bsup/ztests/zonemap-pruning-calls.yaml`.
+
+## functions: map_at, reverse, pairs and reduce at a depth are not in Go
+
+- What: the experimental `map_at(v, n, &f, args...)` (f applied to the
+  elements at depth n, through arrays, sets and the values of maps),
+  `reverse(v)` and `reverse(v, n)`, `pairs(v)` and `pairs(v, closed)`
+  (consecutive elements as two-element arrays) and `reduce(v, &agg, n)`
+  (an aggregate over all the elements at depth n) exist in Rust only.  A
+  `MapCallExpr` of the DAG has a `depth` field for `map_at`.
+- Why: added in Rust (docs/experimental-spatial-engine.md): generic
+  primitives for nested coordinate arrays without a subquery per row.
+- Where: `crates/superdb-runtime/src/expr/function/array.rs`,
+  `crates/superdb-runtime/src/expr/mapcall.rs`, the semantic pass's
+  `sem_map_at_call` and `sem_reduce_call`.  Their ztests are script tests.
+  The lambda of a map with extra arguments takes `this.e`, `this.a0`, ...,
+  paths in the record of an element and its arguments: the optimizer's
+  walk (`optimizer/walk.rs`, `is_element_args`) doesn't show them to the
+  passes, which would take them for paths in the row (merging two values
+  operators rewrote them to missing fields).  Go's one-argument lambda
+  (`this`) is walked as Go does.  Script test `map-args-merge.yaml`.
+  The type checker of lambdas called from map (`semantic/checker.rs`)
+  doesn't check those of `map_at` at a depth or of a map with extra
+  arguments, whose input isn't the element type (the semantic pass
+  checked them).  Script test `map-at-in-function.yaml`.
+
+## parser: declarations a program can't reach aren't parsed
+
+- What: before parsing, `parse_files` drops the top-level `fn` and `op`
+  declarations whose names the rest of the program can't reach
+  (`parser/prune.rs`: a scan of strings, comments and brackets, no
+  grammar; every word of kept code counts as a use, so a name can't
+  change meaning).  Line numbers are kept.  A dropped declaration is
+  parsed once to be sure it parses, then its hash is kept, in memory and
+  in `$SUPER_CACHE_DIR` (default `~/.cache/superdb`) /
+  `parsed-decls-VERSION` (`parser/verified.rs`); if a dropped
+  declaration doesn't parse, or the pruned text doesn't, the full text is
+  parsed and the errors are Go's.  `SUPER_NOPRUNE` turns it off.
+  `SUPER_PHASES` prints the time of each phase (parse, analyze,
+  optimize, run) on stderr.  `super compile`, which shows the
+  program, parses every declaration.
+- Why: the spatial library (36 files, 1,599 declarations, 677 KB) took
+  about 100 ms to parse for every query, most of the time of a small
+  one; pruned and cached, 9 ms.  A service that sends the
+  library ahead of each query gains the most.
+- Where: `crates/superdb-compiler/src/parser/{mod,prune,verified}.rs`,
+  `crates/super/src/{root,query}.rs`.  Script test
+  `ztests/compiler/ztests/prune-decls.yaml`.
+
+## BSUP writer: column frames encoded on several threads, written in order
+
+- What: `super`'s BSUP column writer encodes each frame, when it ends,
+  on a thread of its own, up to `SUPER_THREADS` frames at once, and
+  writes them in frame order, so the file is byte for byte the one of
+  one thread, which is Go's (same frames, same LZ4 blocks, same zone
+  maps and fused type).  Go encodes each frame when it ends.  It is off
+  unless `SUPER_THREADS` sets the number of threads (0 for the CPUs, up
+  to 16); spills, `super db` and WebAssembly write as before.  An error
+  of a frame is returned by the write after it, or by close.
+- Why: added in Rust (docs/experimental-spatial-engine.md).  About
+  three quarters of the time of writing coordinates is LZ4 on their
+  float segments: ten copies of the 26,680 municipalities (330 MB)
+  written in 1.32 s on one thread, 0.51 s on 14.
+- Where: `crates/superdb-vector/src/bsup/writer.rs` (`encode_threads`,
+  `drain`), `crates/superdb-sio/src/anyio/writer.rs` (`bsup_threads`),
+  `crates/super/src/cli/outputflags.rs`.  Tests:
+  `crates/superdb-vector/tests/writer_threads.rs` and the script test
+  `bsup/ztests/write-frames-threads.yaml`.

@@ -106,7 +106,8 @@ impl Shared {
             Some(open) => Some(std::sync::Arc::new(open()?)),
             None => None,
         };
-        let mut ast = parser::parse_files(&inputs).map_err(|e| e.to_string())?;
+        // The whole program: compile shows its declarations, reached or not.
+        let mut ast = parser::parse_files_whole(&inputs).map_err(|e| e.to_string())?;
         let parallel = self.parallel.get();
         let optimize = self.optimize.get() || parallel > 0;
         let dag = self.dag.get() || optimize || describe;

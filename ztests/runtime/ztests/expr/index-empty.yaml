@@ -1,0 +1,12 @@
+# Indexing, slicing or spreading the elements of an empty array of arrays gives no
+# values (it panicked on the empty vector of the elements).
+spq: 'values map([]::[[[float64]]], lambda x: x[0][0]), map([]::[[[float64]]], lambda x: x[0]), map([]::[[[float64]]], lambda x: x[0][1:]), map([]::[[[float64]]], lambda x: [...x[0]])'
+
+input: |
+  {}
+
+output: |
+  []::[float64]
+  []::[[float64]]
+  []::[[float64]]
+  []::[[float64]]

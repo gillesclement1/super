@@ -74,6 +74,27 @@ pub struct Builder {
     /// What the query's scans have read and skipped (Go's `progress`),
     /// which the builders of recursive calls share.
     progress: Arc<superdb::progress::Meter>,
+    /// How many subquery bodies the operators being compiled are in.
+    /// Only operators outside of any run on several threads (see
+    /// [`crate::op::parallel`]).
+    nested: usize,
+    /// Whether a call compiled since [`Builder::parallel_work`] last
+    /// cleared it binds named types from data (see there).
+    binds_names: bool,
+}
+
+/// An operator to run on several threads, without its parent yet (see
+/// [`Builder::parallel_work`]).
+struct ParallelOp {
+    first: Box<dyn crate::op::parallel::BatchFn>,
+    make: crate::op::parallel::MakeWork,
+    n: usize,
+}
+
+impl ParallelOp {
+    fn with_parent(self, parent: BoxPuller) -> crate::op::parallel::Parallel {
+        crate::op::parallel::Parallel::new(parent, self.first, self.make, self.n)
+    }
 }
 
 impl Builder {
@@ -91,6 +112,8 @@ impl Builder {
             deletes: Arc::default(),
             db: Arc::default(),
             progress: Arc::default(),
+            nested: 0,
+            binds_names: false,
         }
     }
 
@@ -454,8 +477,21 @@ impl Builder {
             }
             Op::RobotScan(o) => self.compile_robot(o, parent)?,
             Op::FilterOp(o) => {
-                let e = self.compile_expr_opt(&o.expr)?;
-                Box::new(Filter::new(need(parent)?, e))
+                let parent = need(parent)?;
+                let exprs = std::slice::from_ref(
+                    o.expr
+                        .as_ref()
+                        .ok_or_else(|| Error::new("null expression not allowed"))?,
+                );
+                match self.parallel_work(exprs, |mut e| {
+                    Box::new(crate::op::filter::FilterWork::new(e.remove(0)))
+                })? {
+                    Some(p) => Box::new(p.with_parent(parent)),
+                    None => {
+                        let e = self.compile_expr_opt(&o.expr)?;
+                        Box::new(Filter::new(parent, e))
+                    }
+                }
             }
             Op::FuseOp(o) => Box::new(crate::op::Fuse::new(&self.rctx, need(parent)?, o.complete)),
             Op::HeadOp(o) => Box::new(Head::new(need(parent)?, o.count)),
@@ -526,12 +562,20 @@ impl Builder {
                 ))
             }
             Op::ValuesOp(o) => {
-                let exprs = o
-                    .exprs
-                    .iter()
-                    .map(|e| self.compile_expr(e))
-                    .collect::<Result<Vec<_>>>()?;
-                Box::new(Values::new(need(parent)?, exprs))
+                let parent = need(parent)?;
+                match self.parallel_work(&o.exprs, |e| {
+                    Box::new(crate::op::values::ValuesWork::new(e))
+                })? {
+                    Some(p) => Box::new(p.with_parent(parent)),
+                    None => {
+                        let exprs = o
+                            .exprs
+                            .iter()
+                            .map(|e| self.compile_expr(e))
+                            .collect::<Result<Vec<_>>>()?;
+                        Box::new(Values::new(parent, exprs))
+                    }
+                }
             }
             o => return Err(unsupported_error(&format!("DAG operator {}", o.kind()))),
         };
@@ -911,6 +955,22 @@ impl Builder {
             .iter()
             .map(|e| self.compile_expr(e))
             .collect::<Result<Vec<_>>>()?;
+        // A cast or unpack to a type that isn't a constant, and parse_sup,
+        // bind the names of types that come from the data in the query's
+        // type context, where the first binding of a name wins.
+        let type_arg = match call.tag.as_str() {
+            "cast" => 1,
+            "unpack" => 2,
+            _ => usize::MAX,
+        };
+        if !is_udf
+            && (call.tag == "parse_sup"
+                || exprs
+                    .get(type_arg)
+                    .is_some_and(|e| !matches!(e.literal(), Some(superdb::Value::Type(_)))))
+        {
+            self.binds_names = true;
+        }
         if call.tag == "cast"
             && exprs.len() == 2
             && let Some(typ) = exprs[1].literal().cloned()
@@ -926,7 +986,17 @@ impl Builder {
         if func.needs_input() || exprs.is_empty() {
             exprs.insert(0, new_dotted_expr(&self.rctx, &Vec::new()));
         }
-        Ok(Box::new(Call::new(&self.rctx, func, exprs)))
+        let call_eval: BoxEval = Box::new(Call::new(&self.rctx, func, exprs));
+        // A function whose body is a correlated subquery runs row by row:
+        // evaluate it, arguments included, a chunk of rows at a time, so
+        // large arguments aren't held for the whole vector (#7877).
+        if is_udf && self.defs.body_is_subquery(&call.tag) {
+            return Ok(Box::new(crate::expr::chunked::Chunked::new(
+                call_eval,
+                crate::expr::chunked::CHUNK_ROWS,
+            )));
+        }
+        Ok(call_eval)
     }
 
     /// Go's `compileVamBinary`.
@@ -976,9 +1046,77 @@ impl Builder {
             return Ok(Box::new(CachedSubquery::new(&self.rctx, body, query.sql)));
         }
         let (mut subquery, input) = Subquery::new(&self.rctx, query.sql);
-        let exits = self.compile_seq(&query.body, vec![Box::new(input)])?;
-        subquery.set_body(self.combine(exits));
+        self.nested += 1;
+        let exits = self.compile_seq(&query.body, vec![Box::new(input)]);
+        self.nested -= 1;
+        subquery.set_body(self.combine(exits?));
         Ok(Box::new(subquery))
+    }
+
+    /// For an operator outside of any subquery whose expressions `exprs`
+    /// have no state, the operator, made by `work` from compiled
+    /// expressions, to run on several threads (see
+    /// [`crate::op::parallel`]), or `None` to run it on one.
+    ///
+    /// The check is conservative: it looks for anything with state or
+    /// effects in the expressions and in every function of the query
+    /// (which the expressions may call): volatile functions, functions
+    /// that read tables, uncorrelated subqueries (shared and cached) and
+    /// operators that read or write data.
+    fn parallel_work(
+        &mut self,
+        exprs: &[dag::Expr],
+        work: fn(Vec<BoxEval>) -> Box<dyn crate::op::parallel::BatchFn>,
+    ) -> Result<Option<ParallelOp>> {
+        let n = crate::op::parallel::threads();
+        if n <= 1 || self.nested > 0 || exprs.is_empty() {
+            return Ok(None);
+        }
+        let text = format!("{exprs:?}{}", self.defs.funcs_debug());
+        const STATEFUL: &[&str] = &[
+            "tag: \"now\"",
+            "tag: \"uuid\"",
+            "tag: \"random\"",
+            "tag: \"put\"",
+            "tag: \"get\"",
+            "tag: \"deref\"",
+            "tag: \"resolve\"",
+            "materialized: true",
+            "Scan {",
+            "LoadOp {",
+            "OutputOp {",
+            "DebugOp {",
+        ];
+        if STATEFUL.iter().any(|p| text.contains(p)) {
+            return Ok(None);
+        }
+        let compile = |b: &mut Builder| {
+            exprs
+                .iter()
+                .map(|e| b.compile_expr(e))
+                .collect::<Result<Vec<_>>>()
+        };
+        // A call binding names from the data would make the results
+        // depend on which thread binds a name first.  Every function the
+        // expressions reach is compiled here at least once.
+        self.binds_names = false;
+        let first = compile(self)?;
+        if self.binds_names {
+            return Ok(None);
+        }
+        let first = work(first);
+        // The other copies are compiled when the work is spread, by a
+        // builder for this query.
+        let mut b = self.fork();
+        let exprs = exprs.to_vec();
+        let make: crate::op::parallel::MakeWork = Box::new(move || {
+            let e = exprs
+                .iter()
+                .map(|e| b.compile_expr(e))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(work(e))
+        });
+        Ok(Some(ParallelOp { first, make, n }))
     }
 
     /// Go's `compileVamDotExpr`.

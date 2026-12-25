@@ -224,7 +224,15 @@ pub(super) fn walk_expr_fields(e: &mut Expr, v: &mut impl Visitor) {
         Expr::MapCallExpr(e) => {
             opt_expr(&mut e.expr, v);
             if let Some(call) = &mut e.lambda {
-                exprs(&mut call.args, v);
+                // With extra arguments (map(v, &f, args...), map_at), the
+                // lambda's arguments are this.e, this.a0, ...: paths in the
+                // record of an element and its arguments, not in the row.
+                // A pass that rewrites the row's paths (merging two values
+                // operators, say) must not see them.  Go's lambda has the
+                // one argument this, which those passes check for.
+                if !is_element_args(call) {
+                    exprs(&mut call.args, v);
+                }
                 v.lambda(call);
             }
         }
@@ -263,6 +271,16 @@ pub(super) fn opt_expr(e: &mut Option<Expr>, v: &mut impl Visitor) {
     if let Some(e) = e {
         walk_expr(e, v);
     }
+}
+
+/// Whether a map lambda's arguments are those of `map(v, &f, args...)` or
+/// `map_at`: this.e first, a path in the record of an element and its
+/// arguments (see `sem_map_depth`).
+fn is_element_args(call: &CallExpr) -> bool {
+    matches!(
+        call.args.first(),
+        Some(Expr::ThisExpr(t)) if t.chain.len() == 1 && t.chain[0].id == "e"
+    )
 }
 
 /// Walks the expressions of `es` (Go's walk of a `[]Expr`).

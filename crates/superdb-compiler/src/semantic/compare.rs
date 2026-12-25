@@ -189,6 +189,7 @@ fn eq_expr_inner(aexpr: &Expr, bexpr: &Expr) -> bool {
         }
         (Expr::MapCall(a), Expr::MapCall(b)) => {
             eq_expr(&a.expr, &b.expr)
+                && a.depth == b.depth
                 && a.lambda.tag == b.lambda.tag
                 && eq_exprs(&a.lambda.args, &b.lambda.args)
         }

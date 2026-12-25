@@ -1,0 +1,20 @@
+# unpack on no rows, on null, and with a count of elements that take no
+# bytes past the limit.  Not in Go, so a script test.
+script: |
+  super -s -c "$(cat q.spq)" in.sup
+
+inputs:
+  - name: q.spq
+    data: |
+      fn u(b): unpack(b, 0, <int64>)
+      values map(this, &u), unpack(null, 0, <int64>), unpack(0x00, 0, <[[float64]]>, "little", [100000000000, 0])
+  - name: in.sup
+    data: |
+      []::[bytes]
+
+outputs:
+  - name: stdout
+    data: |
+      []::[bytes]
+      null
+      error({message:"unpack: 100000000000 elements of [float64] at offset 0 of 1 bytes",on:0x00})

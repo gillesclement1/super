@@ -45,7 +45,7 @@ impl Input {
     /// Returns the input's text.  An error reading a file says what failed
     /// and names the file, as Go's (from `os.ReadFile`) does, e.g., `open
     /// x.spq: no such file or directory`.
-    fn load(&self) -> std::io::Result<String> {
+    pub(crate) fn load(&self) -> std::io::Result<String> {
         match self {
             Input::Plain { text, .. } => Ok(text.clone()),
             Input::File { name } => {
@@ -66,7 +66,7 @@ impl Input {
         }
     }
 
-    fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         match self {
             Input::Plain { name, .. } | Input::File { name } => name,
         }

@@ -136,6 +136,9 @@ impl Flags {
             format: self.format.borrow().clone(),
             bsup_frame_cap: self.framecap.get() as usize,
             bsup_rows: self.rows.get(),
+            // SUPER_THREADS frames encoded at once, written in order: the
+            // bytes of one thread.
+            bsup_threads: superdb_runtime::op::parallel::threads(),
             ..WriterOpts::default()
         };
         opts.csv.no_header = self.noheader.get();

@@ -1,0 +1,51 @@
+# map(v, &f, args...) calls f on each element and the row's values of args.
+# Not in Go, so a script test.
+script: |
+  super -s -c "$(cat q.spq)" in.sup
+
+inputs:
+  - name: q.spq
+    data: |
+      fn edge(i, r, k): r[i + 1] - r[i] + k
+      values map(a, lambda x, y: x * y, k), map(range(len(a) - 1), &edge, a, k), map(set[2,1], lambda s, t: [s, t], k), map(a, lambda u, v, w: {u, v, w}, k, "s")
+  - name: in.sup
+    data: |
+      {a:[1,2,4],k:10}
+      {a:[5],k:20}
+      {a:null,k:1}
+
+outputs:
+  - name: stdout
+    data: |
+      [10,20,40]
+      [11,12]
+      set[[1,10],[2,10]]
+      [{u:1,v:10,w:"s"},{u:2,v:10,w:"s"},{u:4,v:10,w:"s"}]
+      [100]
+      []::[int64]
+      set[[1,20],[2,20]]
+      [{u:5,v:20,w:"s"}]
+      null
+      []::[null]
+      set[[1,1],[2,1]]
+      null
+
+---
+
+# An error in an extra argument is the row's result; a null is passed on.
+script: |
+  super -s -c 'values map(a, lambda x, y: x + y, k)' in.sup
+
+inputs:
+  - name: in.sup
+    data: |
+      {a:[1,2],k:10}
+      {a:[3],k:error("boom")}
+      {a:[4],k:null}
+
+outputs:
+  - name: stdout
+    data: |
+      [11,12]
+      error({message:"map: error value encountered",on:error("boom")})
+      [null]

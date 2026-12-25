@@ -62,6 +62,7 @@ pub mod mux;
 pub mod nestedloopjoin;
 pub mod nones;
 pub mod output;
+pub mod parallel;
 pub mod robot;
 // Fork's and switch's router: on a thread of its own, or with the
 // single-thread feature, on its routes' (see router_st.rs).

@@ -180,7 +180,7 @@ fn build_list(sctx: &superdb::Context, elems: &[ListElem], input: &[Any]) -> (Ve
 /// vector, a union if they have different types (the end of Go's
 /// `buildList` and `MapExpr.build`).  The record-shaping operators use it
 /// to rebuild a union whose members they changed.
-pub(super) fn merge_into_one(sctx: &superdb::Context, tags: Vec<u32>, vecs: Vec<Any>) -> Any {
+pub(crate) fn merge_into_one(sctx: &superdb::Context, tags: Vec<u32>, vecs: Vec<Any>) -> Any {
     let d = flatten_unions(&Arc::new(Dynamic::new(tags, vecs)));
     let inner = merge_same_types(&Any::Dynamic(d));
     match inner {
@@ -234,6 +234,15 @@ fn unwrap_spread(vec: &Any) -> Option<(Any, Vec<u32>)> {
     match under(&push_view_or_const(under(vec))) {
         Any::Array(a) => Some((a.values.clone(), a.offsets.clone())),
         Any::Set(s) => Some((s.values.clone(), s.offsets.clone())),
+        // No rows: no elements.
+        v @ Any::Empty(_) => {
+            let elem = match superdb_vector::types::view(&v.typ()) {
+                superdb_vector::types::TypeView::Array(t)
+                | superdb_vector::types::TypeView::Set(t) => t.clone(),
+                _ => v.typ(),
+            };
+            Some((superdb_vector::Empty::new(elem).into(), vec![0]))
+        }
         v => panic!("spread of {:?}", v.kind()),
     }
 }

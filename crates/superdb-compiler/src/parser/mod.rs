@@ -15,8 +15,10 @@
 
 mod grammar;
 mod peg;
+pub mod prune;
 mod support;
 mod unicode;
+mod verified;
 
 use crate::ast::{
     ArrayElem, ArrayExpr, ConstDecl, Decl, Delete, Expr, ExprElem, FileScan, ID, Loc, Op,
@@ -191,6 +193,60 @@ pub fn parse_text(text: &str) -> Result<AST, Error> {
 /// Parses a query text comprised of a mixture of plain text and source
 /// files, tracking file names and line numbers for error reporting.
 pub fn parse_files(inputs: &[Input]) -> Result<AST, Error> {
+    if std::env::var_os("SUPER_NOPRUNE").is_none()
+        && let Some(ast) = parse_pruned(inputs)
+    {
+        return Ok(ast);
+    }
+    parse_all(inputs)
+}
+
+/// Parses a query text as [`parse_files`] does, but keeps every
+/// declaration, for `super compile`, which shows the program.
+pub fn parse_files_whole(inputs: &[Input]) -> Result<AST, Error> {
+    parse_all(inputs)
+}
+
+/// The program parsed without the declarations it can't reach (see
+/// [`prune`]), or `None` if there are none, if one of them isn't known to
+/// parse and doesn't, or if the pruned text doesn't parse: the full text
+/// then gives Go's errors.  A declaration is known to parse once it has
+/// parsed (its hash is in [`verified`]).  (Not in Go.)
+fn parse_pruned(inputs: &[Input]) -> Option<AST> {
+    let texts: Vec<String> = inputs
+        .iter()
+        .map(|i| i.load())
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let (pruned, removed) = prune::prune(&texts)?;
+    let mut cache = verified::Cache::open();
+    let unknown: Vec<(u64, &str)> = removed
+        .iter()
+        .map(|d| (verified::hash(d), *d))
+        .filter(|(h, _)| !cache.contains(*h))
+        .collect();
+    if !unknown.is_empty() {
+        let mut text = String::new();
+        for (_, d) in &unknown {
+            text.push_str(d);
+            text.push('\n');
+        }
+        text.push_str("values 1");
+        parse(&text).ok()?;
+        cache.add(unknown.iter().map(|(h, _)| *h));
+    }
+    let inputs: Vec<Input> = inputs
+        .iter()
+        .zip(pruned)
+        .map(|(i, text)| Input::Plain {
+            name: i.name().to_string(),
+            text,
+        })
+        .collect();
+    parse_all(&inputs).ok()
+}
+
+fn parse_all(inputs: &[Input]) -> Result<AST, Error> {
     let mut files = srcfiles::concat(inputs).map_err(Error::Io)?;
     if files.text().is_empty() {
         return Ok(AST {

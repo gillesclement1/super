@@ -34,6 +34,30 @@ impl Puller for Filter {
     }
 }
 
+/// The work of a filter, for [`Parallel`](super::parallel::Parallel).
+pub struct FilterWork {
+    expr: BoxEval,
+}
+
+impl FilterWork {
+    pub fn new(expr: BoxEval) -> FilterWork {
+        FilterWork { expr }
+    }
+}
+
+impl super::parallel::BatchFn for FilterWork {
+    fn apply(&mut self, vec: &Any) -> Option<Any> {
+        let mask = self.expr.eval(vec);
+        apply_mask(vec, &mask)
+    }
+    fn keep(&mut self, vec: &Any) -> Option<Vec<u32>> {
+        Some(bool_mask(&self.expr.eval(vec)))
+    }
+    fn is_filter(&self) -> bool {
+        true
+    }
+}
+
 /// Go's `applyMask`: `vec` with only the values where `mask` is true, or
 /// `None` if there are none.  Values of `mask` that aren't Booleans are
 /// false (so errors are ignored).

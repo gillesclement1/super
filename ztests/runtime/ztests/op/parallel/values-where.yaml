@@ -1,0 +1,28 @@
+# values and where on several threads (SUPER_THREADS) give the output of one
+# thread, in the same order, with costly expressions whose results differ in
+# type.  A script test: SUPER_THREADS is an experimental setting.
+script: |
+  seq 1 30000 > in.txt
+  SUPER_THREADS=1 super -f line -c "$(cat q.spq)" -i line in.txt > one.txt
+  SUPER_THREADS=4 super -f line -c "$(cat q.spq)" -i line in.txt > four.txt
+  cmp one.txt four.txt && echo same
+  wc -l < four.txt | tr -d ' '
+  grep -c : four.txt
+  tail -2 four.txt
+
+inputs:
+  - name: q.spq
+    data: |
+      fn f(i): reduce(map(range(i % 2000), lambda j: j * j % 7), &sum)
+      values this::int64
+      | where f(this) % 3 != 1
+      | values this % 1000 == 1 ? f"{this}:{f(this)}" : f(this)
+
+outputs:
+  - name: stdout
+    data: |
+      same
+      19980
+      15
+      3990
+      3995

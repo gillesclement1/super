@@ -20,6 +20,9 @@ pub struct WriterOpts {
     pub bsup_frame_cap: usize,
     /// Writes BSUP row frames rather than column frames (`-rows`).
     pub bsup_rows: bool,
+    /// The number of BSUP column frames encoded at once, on threads of
+    /// their own, and written in order (the same bytes; 1: none).
+    pub bsup_threads: usize,
     pub csv: csvio::WriterOpts,
     pub json: jsonio::WriterOpts,
     pub sup: supio::WriterOpts,
@@ -50,6 +53,7 @@ impl Default for WriterOpts {
             format: "bsup".into(),
             bsup_frame_cap: 10_000,
             bsup_rows: false,
+            bsup_threads: 1,
             csv: csvio::WriterOpts::default(),
             json: jsonio::WriterOpts::default(),
             sup: supio::WriterOpts {
@@ -183,6 +187,7 @@ impl<W: Write> BsupWriter<W> {
         let bopts = superdb_vector::bsup::WriterOpts {
             frame_cap: opts.bsup_frame_cap as u64,
             rows: opts.bsup_rows,
+            encode_threads: opts.bsup_threads,
         };
         BsupWriter {
             writer: Some(superdb_vector::bsup::new_writer(w, bopts)),

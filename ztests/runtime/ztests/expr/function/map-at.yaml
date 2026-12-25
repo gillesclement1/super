@@ -1,0 +1,53 @@
+# map_at(v, n, &f, args...) applies f to the elements at depth n of v,
+# through arrays, sets and maps.  Not in Go, so a script test.  (The
+# empty array of the first value is of type [null], so its result is of
+# the type the function gives on null, as for map.)
+script: |
+  super -s -c "$(cat q.spq)" in.sup
+
+inputs:
+  - name: q.spq
+    data: |
+      values {a:map_at(this, 2, lambda x: x * 10), b:map_at(this, 2, lambda x, k: x + k, 1), c:map_at(this, 1, lambda x: len(x))}
+  - name: in.sup
+    data: |
+      [[1,2],[3],[]]
+      set[[1],[2,3]]
+      map{"a":[1,2],"b":[3]}
+      [[1],"x"]
+      [1]
+      null
+      []::[[int64]]
+
+outputs:
+  - name: stdout
+    data: |
+      {a:[[10,20],[30],[]::[error(string)]],b:[[2,3],[4],[]::[error(string)]],c:[2,1,0]}
+      {a:set[[10],[20,30]],b:set[[2],[3,4]],c:set[1,2]}
+      {a:map{"a":[10,20],"b":[30]},b:map{"a":[2,3],"b":[4]},c:map{"a":2,"b":1}}
+      {a:[[10],error({message:"map_at: depth 2 is deeper than the value's arrays, sets and maps",on:"x"})],b:[[2],error({message:"map_at: depth 2 is deeper than the value's arrays, sets and maps",on:"x"})],c:[1,1]}
+      {a:[error({message:"map_at: depth 2 is deeper than the value's arrays, sets and maps",on:1})],b:[error({message:"map_at: depth 2 is deeper than the value's arrays, sets and maps",on:1})],c:[error({message:"len: bad type",on:1})]}
+      {a:null,b:null,c:null}
+      {a:[]::[[int64]],b:[]::[[int64]],c:[]::[int64]}
+
+---
+
+# Depth 3, a function by name, and a constant depth out of range.
+script: |
+  super -s -c 'fn yx(p): ([p[1], p[0]]) values map_at(this, 3, &yx)' in.sup
+  ! super -s -c 'values map_at(this, 0, lambda x: x)' in.sup
+
+inputs:
+  - name: in.sup
+    data: |
+      [[[[1,2],[3,4]]],[[[5,6]]]]
+
+outputs:
+  - name: stdout
+    data: |
+      [[[[2,1],[4,3]]],[[[6,5]]]]
+  - name: stderr
+    data: |
+      map_at: depth must be an integer from 1 to 32 at line 1, column 21:
+      values map_at(this, 0, lambda x: x)
+                          ~

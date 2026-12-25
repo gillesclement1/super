@@ -74,9 +74,24 @@ pub fn compile(
     sources: &Arc<Sources>,
 ) -> Result<superdb_dag::Main, String> {
     let env = inputs.compiler_env(sources);
+    let t0 = std::time::Instant::now();
     let mut main = comp::analyze(ast, &env, false).map_err(|e| e.to_string())?;
+    phase("analyze", t0);
+    let t0 = std::time::Instant::now();
     comp::optimize(&mut main, &env, PARALLELISM)?;
+    phase("optimize", t0);
     Ok(main)
+}
+
+/// With SUPER_PHASES set, prints the time of a phase of the command to
+/// standard error.  (A diagnostic of this engine, not in Go.)
+pub fn phase(name: &str, t0: std::time::Instant) {
+    if std::env::var_os("SUPER_PHASES").is_some() {
+        eprintln!(
+            "phase {name}: {:.1} ms",
+            t0.elapsed().as_secs_f64() * 1000.0
+        );
+    }
 }
 
 /// Runs `main`, writing its "main" output to `out` and its "debug"

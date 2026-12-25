@@ -915,6 +915,17 @@ impl Translator {
             }
             Expr::MapCall(e) => {
                 let container_type = self.ck_expr(typ, &e.expr);
+                // map_at, and a map with extra arguments, call the lambda
+                // on elements at a depth or on records of an element and
+                // its arguments (this.e, this.a0, ...): its input isn't
+                // the element type, and the semantic pass checked it.
+                let element_args = matches!(
+                    e.lambda.args.first(),
+                    Some(Expr::This(t)) if t.chain.len() == 1 && t.chain[0].id == "e"
+                );
+                if e.depth > 1 || element_args {
+                    return unknown;
+                }
                 let Some(elem_type) = self.ck_map_elem_type(&container_type) else {
                     self.ck_error(e.expr.node(), "map entity must be an array or set");
                     return unknown;

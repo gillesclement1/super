@@ -1,0 +1,79 @@
+# unpack(b, offset, <T>, order, counts) reads a value of type T from bytes:
+# the inverse of pack.  An array in T takes its length from counts.  Not in
+# Go, so a script test.
+script: |
+  super -s -c "$(cat q.spq)" in.sup
+
+inputs:
+  - name: q.spq
+    data: |
+      values
+        unpack(this, 0, <uint16>),
+        unpack(this, 0, <uint16>, "big"),
+        unpack(this, 1, <int8>),
+        unpack(this, 0, <{a:uint8,b:int8}>, "little"),
+        unpack(this, 0, <[uint8]>, "little", 2),
+        unpack(this, 0, <[[uint8]]>, "little", [1, 2])
+  - name: in.sup
+    data: |
+      0x01ff
+
+outputs:
+  - name: stdout
+    data: |
+      65281::uint16
+      511::uint16
+      -1::int8
+      {a:1::uint8,b:-1::int8}
+      [1::uint8,255::uint8]
+      [[1::uint8,255::uint8]]
+
+---
+
+# Round trips of floats, and of a record holding an array.
+script: |
+  super -s -c "$(cat q.spq)" in.sup
+
+inputs:
+  - name: q.spq
+    data: |
+      values unpack(pack(this, "big"), 0, typeof(this), "big", [len(this.p), 2])
+  - name: in.sup
+    data: |
+      {n:2::uint32,p:[[1.5,-0.],[1e300,5e-324]]}
+
+outputs:
+  - name: stdout
+    data: |
+      {n:2::uint32,p:[[1.5,-0.],[1e+300,5e-324]]}
+
+---
+
+# Errors: past the end, no layout, no count, too many elements, too many
+# counts, a negative offset.
+script: |
+  super -s -c "$(cat q.spq)" in.sup
+
+inputs:
+  - name: q.spq
+    data: |
+      values
+        unpack(this, 2, <uint8>),
+        unpack(this, 0, <string>),
+        unpack(this, 0, <[uint8]>),
+        unpack(this, 0, <[uint8]>, "little", 3),
+        unpack(this, 0, <uint8>, "little", [1]),
+        unpack(this, -1, <uint8>)
+  - name: in.sup
+    data: |
+      0x0102
+
+outputs:
+  - name: stdout
+    data: |
+      error({message:"unpack: reading 1 bytes at offset 2 of 2 bytes",on:0x0102})
+      error({message:"unpack: no binary layout for type string",on:0x0102})
+      error({message:"unpack: no count for the array type [uint8]",on:0x0102})
+      error({message:"unpack: 3 elements of uint8 at offset 0 of 2 bytes",on:0x0102})
+      error({message:"unpack: 1 counts given for 0 arrays",on:0x0102})
+      error({message:"unpack: negative offset",on:0x0102})

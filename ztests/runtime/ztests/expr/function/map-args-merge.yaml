@@ -1,0 +1,28 @@
+# map(v, &f, args...) after another values operator: the optimizer merges
+# the two operators, and must leave the lambda's arguments (this.e, this.a0:
+# paths in an element's record, not in the row) as they are.  The same
+# call in a function, which no merge reaches, gives the same values.  Not
+# in Go, so a script test.
+script: |
+  super -s -I f.spq -c "$(cat q.spq)" in.sup
+
+inputs:
+  - name: f.spq
+    data: |
+      fn _rings(rs, y): ( map(rs, &_ring, y) )
+      fn _ring(rr, ry): ( reduce(map(rr, &_v, ry), &sum) )
+      fn _v(v, vy): ( v > vy ? 1 : 0 )
+      fn _w(w, wy): ( map(w, &_rings, wy) )
+  - name: q.spq
+    data: |
+      values {k, y, c} | values {top:map(c, &_rings, y), udf:_w(c, y), lam:map(c[0], lambda r, d: len(r) + d, 10), at:map_at(c, 3, lambda v, d: v + d, y)}
+  - name: in.sup
+    data: |
+      {k:1,y:2,c:[[[1,2,3],[4,5]]]}
+      {k:2,y:15,c:[[[10,20]]]}
+
+outputs:
+  - name: stdout
+    data: |
+      {top:[[1,2]],udf:[[1,2]],lam:[13,12],at:[[[3,4,5],[6,7]]]}
+      {top:[[1]],udf:[[1]],lam:[12],at:[[[25,35]]]}

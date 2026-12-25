@@ -238,6 +238,9 @@ pub struct MapCallExpr {
     pub node: Node,
     pub expr: BExpr,
     pub lambda: CallExpr,
+    /// The depth of the elements the lambda is called on: `n` for
+    /// `map_at(v, n, &f)`, 0 for `map`.  (Not in Go.)
+    pub depth: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]

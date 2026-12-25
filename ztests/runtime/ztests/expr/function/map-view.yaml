@@ -1,0 +1,17 @@
+# In a per-row subquery, map and reduce see one row of the outer vector:
+# they evaluate their function on that row's elements only, so the time is
+# linear in the rows.  The results are those of the elements of each row.
+script: |
+  seq 1 3000 | awk '{printf "[%d,%d,%d]\n", $1, $1+1, $1+2}' > in.sup
+  super -s -c "$(cat q.spq)" in.sup
+
+inputs:
+  - name: q.spq
+    data: |
+      values {n:[unnest map(this, lambda x: x * 2) | values this], s:[values reduce(this, &sum)]}
+      | aggregate n:=sum(reduce(n, &sum)), s:=sum(s[0]), c:=count()
+
+outputs:
+  - name: stdout
+    data: |
+      {n:27027000,s:13513500,c:3000}

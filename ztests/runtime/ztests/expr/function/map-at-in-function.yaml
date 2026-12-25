@@ -1,0 +1,18 @@
+# map_at at a depth, and map with extra arguments, in the body of a user
+# function: the type checker of lambdas called from map doesn't take
+# their input for the element type.  A script test: map_at is not in Go.
+script: |
+  super -s -c "$(cat q.spq)"
+
+inputs:
+  - name: q.spq
+    data: |
+      fn g(x): (map_at(x.c, 3, lambda q: q[0] * q[1]))
+      fn h(x, k): (map(x, lambda q, d: q * d, k))
+      values g({c:[[[[1.,2.],[3.,4.]]]]}), h([1,2], 3)
+
+outputs:
+  - name: stdout
+    data: |
+      [[[2.,12.]]]
+      [3,6]

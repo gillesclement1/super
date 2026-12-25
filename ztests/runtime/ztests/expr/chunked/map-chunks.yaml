@@ -1,0 +1,20 @@
+# map evaluates its function on chunks of the elements; the result is the
+# same as element by element, across chunk boundaries and types.
+script: |
+  super -s -c "$(cat q.spq)" in.sup
+
+inputs:
+  - name: q.spq
+    data: |
+      fn f(i): i % 30000 == 29999 ? f"s{i}" : i
+      values {same:map(range(this), &f) == [unnest range(this) | values f(this)], n:len(map(range(this), &f))}
+  - name: in.sup
+    data: |
+      100000
+      3
+
+outputs:
+  - name: stdout
+    data: |
+      {same:true,n:100000}
+      {same:true,n:3}

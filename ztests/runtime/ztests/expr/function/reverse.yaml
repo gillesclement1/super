@@ -1,0 +1,25 @@
+# reverse(v) and reverse(v, n).  Not in Go, so a script test.
+script: |
+  super -s -c 'values {r:reverse(this), r2:reverse(this, 2)}' in.sup
+
+inputs:
+  - name: in.sup
+    data: |
+      [[1,2],[3,4,5]]
+      [1,2,3]
+      set[[1,2]]
+      map{"a":[1,2]}
+      "x"
+      null
+      []::[[int64]]
+
+outputs:
+  - name: stdout
+    data: |
+      {r:[[3,4,5],[1,2]],r2:[[2,1],[5,4,3]]}
+      {r:[3,2,1],r2:[error({message:"reverse: depth 2 is deeper than the value's arrays, sets and maps",on:1}),error({message:"reverse: depth 2 is deeper than the value's arrays, sets and maps",on:2}),error({message:"reverse: depth 2 is deeper than the value's arrays, sets and maps",on:3})]}
+      {r:error({message:"reverse: array required",on:set[[1,2]]}),r2:set[[2,1]]}
+      {r:error({message:"reverse: array required",on:map{"a":[1,2]}}),r2:map{"a":[2,1]}}
+      {r:error({message:"reverse: array required",on:"x"}),r2:error({message:"reverse: array required",on:"x"})}
+      {r:null,r2:null}
+      {r:[]::[[int64]],r2:[]::[[int64]]}

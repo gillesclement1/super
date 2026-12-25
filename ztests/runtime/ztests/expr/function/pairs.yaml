@@ -1,0 +1,27 @@
+# pairs(v) and pairs(v, closed).  Not in Go, so a script test.
+script: |
+  super -s -c 'values {o:pairs(this), c:pairs(this, true)}' in.sup
+
+inputs:
+  - name: in.sup
+    data: |
+      [1,2,3]
+      [[0.,0.],[1.,1.]]
+      set[2,1]
+      [1]
+      []::[int64]
+      [1,"a"]
+      "x"
+      null
+
+outputs:
+  - name: stdout
+    data: |
+      {o:[[1,2],[2,3]],c:[[1,2],[2,3],[3,1]]}
+      {o:[[[0.,0.],[1.,1.]]],c:[[[0.,0.],[1.,1.]],[[1.,1.],[0.,0.]]]}
+      {o:[[1,2]],c:[[1,2],[2,1]]}
+      {o:[]::[[int64]],c:[]::[[int64]]}
+      {o:[]::[[int64]],c:[]::[[int64]]}
+      {o:[[1,"a"]],c:[[1,"a"],["a",1]]}
+      {o:error({message:"pairs: array or set required",on:"x"}),c:error({message:"pairs: array or set required",on:"x"})}
+      {o:null,c:null}

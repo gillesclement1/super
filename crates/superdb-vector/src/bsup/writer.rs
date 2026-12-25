@@ -26,6 +26,10 @@ pub struct WriterOpts {
     pub frame_cap: u64,
     /// Writes row frames rather than column frames.
     pub rows: bool,
+    /// The number of column frames encoded at once, on threads of their
+    /// own, and written in order (1: each frame is encoded when it ends,
+    /// as Go does).  The bytes are the same either way.
+    pub encode_threads: usize,
 }
 
 /// Go's `NewWriterWithOpts`: a column writer, or a row writer if
@@ -38,6 +42,7 @@ pub fn new_writer<W: Write>(w: W, opts: WriterOpts) -> Writer<W> {
     }
     let mut c = ColumnWriter::new(w);
     c.frame_cap = opts.frame_cap;
+    c.encode_threads = opts.encode_threads.max(1);
     Writer::Column(Box::new(c))
 }
 
@@ -79,7 +84,22 @@ pub struct ColumnWriter<W: Write> {
     /// The number of values after which a frame ends.
     pub frame_cap: u64,
     zone_maps: ZoneMaps,
+    /// The number of frames encoded at once on other threads (1: none).
+    pub encode_threads: usize,
+    /// The frames being encoded, in the order they are written.
+    pending: std::collections::VecDeque<Pending>,
+    /// The error of a frame encoded on another thread that
+    /// [`fused_type`](ColumnWriter::fused_type) met, for the next write.
+    failed: Option<superdb::Error>,
 }
+
+/// A frame being encoded on a thread of its own.
+#[cfg(not(target_family = "wasm"))]
+type Pending = std::thread::JoinHandle<superdb::Result<EncodedFrame>>;
+/// (No threads in a browser: frames are encoded when they end, and none
+/// is pending.)
+#[cfg(target_family = "wasm")]
+type Pending = superdb::Result<EncodedFrame>;
 
 impl<W: Write> ColumnWriter<W> {
     /// Go's `NewColumnWriter`.
@@ -98,6 +118,9 @@ impl<W: Write> ColumnWriter<W> {
             sctx,
             size: 0,
             frame_cap,
+            encode_threads: 1,
+            pending: std::collections::VecDeque::new(),
+            failed: None,
         }
     }
 
@@ -105,6 +128,7 @@ impl<W: Write> ColumnWriter<W> {
     /// returns the underlying writer.
     pub fn close(mut self) -> superdb::Result<W> {
         self.push_frame()?;
+        self.drain(0)?;
         let mut zone_maps = self.encode_zone_map_frame()?;
         let fused = self.fuser.type_bytes()?;
         if fused.is_empty() {
@@ -132,12 +156,18 @@ impl<W: Write> ColumnWriter<W> {
             }
         }
         self.push_frame()?;
+        self.drain(0)?;
         Ok(self.size)
     }
 
     /// Go's `FusedType`: the fused type of the values written so far, in
     /// the writer's context, or `None` if none were.
     pub fn fused_type(&mut self) -> Option<Type> {
+        // (An error of a frame still being encoded is the next write's.)
+        if let Err(err) = self.drain(0) {
+            self.failed = Some(err);
+            return None;
+        }
         self.fuser.fused_type()
     }
 
@@ -160,7 +190,39 @@ impl<W: Write> ColumnWriter<W> {
         if vec.is_empty() {
             return Ok(());
         }
-        self.write_encoded(encode_frame(&vec)?)
+        #[cfg(not(target_family = "wasm"))]
+        if self.encode_threads > 1 {
+            // Encoded on a thread of its own, and written after the frames
+            // before it, once at most encode_threads are in flight.
+            self.drain(self.encode_threads - 1)?;
+            self.pending
+                .push_back(std::thread::spawn(move || encode_frame(&vec)));
+            return Ok(());
+        }
+        self.drain(0)?;
+        self.write_frame(encode_frame(&vec)?)
+    }
+
+    /// Writes the frames being encoded, in order, until at most `keep` are
+    /// left.
+    fn drain(&mut self, keep: usize) -> superdb::Result<()> {
+        if let Some(err) = self.failed.take() {
+            return Err(err);
+        }
+        while self.pending.len() > keep {
+            let Some(handle) = self.pending.pop_front() else {
+                break;
+            };
+            #[cfg(not(target_family = "wasm"))]
+            let frame = match handle.join() {
+                Ok(frame) => frame?,
+                Err(panic) => std::panic::resume_unwind(panic),
+            };
+            #[cfg(target_family = "wasm")]
+            let frame = handle?;
+            self.write_frame(frame)?;
+        }
+        Ok(())
     }
 
     /// Writes a frame [`encode_frame`] encoded, which may have been on
@@ -170,6 +232,12 @@ impl<W: Write> ColumnWriter<W> {
         if !self.dynamic.is_empty() {
             self.push_frame()?;
         }
+        self.drain(0)?;
+        self.write_frame(frame)
+    }
+
+    /// Writes an encoded frame after those written so far.
+    fn write_frame(&mut self, frame: EncodedFrame) -> superdb::Result<()> {
         self.writer.write_all(&frame.bytes)?;
         let zone_maps = &mut self.zone_maps;
         frame

@@ -20,7 +20,11 @@
 //! | [`grok`]      | `grok.go`, `pkg/grok`                                        |
 //! | [`math`]      | `math.go`, `time.go`, `datepart.go`, `datepartfuncs.go`, `networkof.go`, `cidrmatch.go` |
 //! | [`flatten`]   | `flatten.go`, `paths.go`, `nestdotted.go`                    |
+//! | [`binary`]    | (not in Go: `pack`, `unpack`)                                |
+//! | [`array`]     | (not in Go: `range`, `reduce`, `reverse`, `pairs`, `map` with arguments) |
 
+pub mod array;
+pub mod binary;
 pub mod cast;
 pub mod flatten;
 pub mod fuse;
@@ -109,7 +113,9 @@ pub fn new(rctx: &Arc<Context>, name: &str, narg: usize) -> Result<Box<dyn Funct
         .or_else(|| fuse::lookup(rctx, name))
         .or_else(|| string::lookup(rctx, name))
         .or_else(|| math::lookup(rctx, name))
-        .or_else(|| flatten::lookup(rctx, name));
+        .or_else(|| flatten::lookup(rctx, name))
+        .or_else(|| binary::lookup(rctx, name))
+        .or_else(|| array::lookup(rctx, name));
     let Some(spec) = spec else {
         if GO_FUNCTIONS.contains(&name) {
             return Err(unsupported_error(&format!("function {name}")));

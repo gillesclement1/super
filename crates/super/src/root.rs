@@ -86,7 +86,9 @@ impl Command for Root {
         if args.is_empty() && inputs.is_empty() {
             return Err(Error::NeedHelp);
         }
+        let t0 = std::time::Instant::now();
         let mut ast = parser::parse_files(&inputs).map_err(|e| e.to_string())?;
+        crate::query::phase("parse", t0);
         if self.canon.borrow().get() {
             crate::terminal::print_text(&superdb_compiler::sfmt::ast(ast.parsed()));
             return Ok(());
@@ -119,7 +121,9 @@ impl Command for Root {
         let main = query::compile(&ast, &qin, &sources)?;
         let sctx = superdb::Context::new();
         let mut out = output.open(&sctx)?;
+        let t0 = std::time::Instant::now();
         query::run(&main, &qin, &sources, out.as_mut(), query.stats.get())?;
+        query::phase("run", t0);
         Ok(())
     }
 }

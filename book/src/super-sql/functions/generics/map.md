@@ -6,6 +6,7 @@ apply a function to each element of an array or set
 
 ```
 map(v: array|set, f: function) -> array|set|error
+map(v: array|set, f: function, arg: any, ...) -> array|set|error
 ```
 
 ## Description
@@ -30,6 +31,14 @@ Alternatively, `f` may be a lambda expression of the form
 lambda x: <expr>
 ```
 where `<expr>` is any expression depending only on the lambda argument.
+
+With more arguments, `f` is called on each element and on the values
+of the arguments for the element's row, so a lambda can use values from
+outside the array:
+```
+map(ring, lambda p, dx: p[0] + dx, offset)
+```
+(This form is experimental and not in the Go implementation.)
 
 ## Examples
 
