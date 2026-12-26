@@ -164,9 +164,15 @@ impl Arith {
         };
         // Operators that never fail: one monomorphized loop each.
         let total = match self.op_code {
-            ARITH_ADD => Some(apply_total(lhs.len(), &l, &r, |a, b| wrap(a.wrapping_add(b)))),
-            ARITH_SUB => Some(apply_total(lhs.len(), &l, &r, |a, b| wrap(a.wrapping_sub(b)))),
-            ARITH_MUL => Some(apply_total(lhs.len(), &l, &r, |a, b| wrap(a.wrapping_mul(b)))),
+            ARITH_ADD => Some(apply_total(lhs.len(), &l, &r, |a, b| {
+                wrap(a.wrapping_add(b))
+            })),
+            ARITH_SUB => Some(apply_total(lhs.len(), &l, &r, |a, b| {
+                wrap(a.wrapping_sub(b))
+            })),
+            ARITH_MUL => Some(apply_total(lhs.len(), &l, &r, |a, b| {
+                wrap(a.wrapping_mul(b))
+            })),
             _ => None,
         };
         if let Some(out) = total {

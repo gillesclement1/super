@@ -117,7 +117,9 @@ impl DotExpr {
                 let pos = match &self.last {
                     Some((t, pos)) if *t == rec.typ => *pos,
                     _ => {
-                        let pos = record_fields(&rec.typ).iter().position(|f| f.name == self.key);
+                        let pos = record_fields(&rec.typ)
+                            .iter()
+                            .position(|f| f.name == self.key);
                         self.last = Some((rec.typ.clone(), pos));
                         pos
                     }

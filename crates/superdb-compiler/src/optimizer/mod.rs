@@ -1204,7 +1204,11 @@ fn repeats_computed_field(next: &Op, fields: &HashMap<&str, &Expr>, spread: Opti
         if let Expr::ThisExpr(this) = e
             && let Some(first) = this.chain.first()
         {
-            let key = if fields.contains_key(first.id.as_str()) { first.id.clone() } else { String::new() };
+            let key = if fields.contains_key(first.id.as_str()) {
+                first.id.clone()
+            } else {
+                String::new()
+            };
             *uses.entry(key).or_insert(0) += 1;
         }
     };

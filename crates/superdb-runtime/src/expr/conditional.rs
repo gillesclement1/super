@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use superdb_vector::{
-    APPLY_RIP_UNIONS, Any, Error as ErrorVec, Kind, NoRip, bool_value, combine, merge_same_types, pick,
-    reverse_pick, under,
+    APPLY_RIP_UNIONS, Any, Error as ErrorVec, Kind, NoRip, bool_value, combine, merge_same_types,
+    pick, reverse_pick, under,
 };
 
 use super::{BoxEval, Evaluator, SuperDefuse, apply_all};

@@ -155,7 +155,14 @@ impl Evaluator for Or {
         let lhs = self.lhs.eval(this);
         // true or anything is true: evaluate rhs only on the other slots.
         let rhs = &mut self.rhs;
-        short_circuit(&self.rctx.sctx, or_eval, lhs, true, |vec| rhs.eval(vec), this)
+        short_circuit(
+            &self.rctx.sctx,
+            or_eval,
+            lhs,
+            true,
+            |vec| rhs.eval(vec),
+            this,
+        )
     }
 }
 
@@ -174,7 +181,9 @@ fn short_circuit(
     this: &Any,
 ) -> Any {
     let index: Vec<u32> = match &lhs {
-        Any::Bool(_) => (0..lhs.len()).filter(|&i| bool_value(&lhs, i) == decided).collect(),
+        Any::Bool(_) => (0..lhs.len())
+            .filter(|&i| bool_value(&lhs, i) == decided)
+            .collect(),
         Any::Const(c) => {
             if c.any.kind() == Kind::Bool && bool_value(&lhs, 0) == decided {
                 return lhs;

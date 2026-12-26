@@ -150,11 +150,19 @@ impl Abs {
             // slots.
             Any::View(v) => match &v.any {
                 Any::Float(f) => {
-                    let floats = v.index.iter().map(|&i| f.values[i as usize].abs()).collect();
+                    let floats = v
+                        .index
+                        .iter()
+                        .map(|&i| f.values[i as usize].abs())
+                        .collect();
                     new_float(&f.typ, floats)
                 }
                 Any::Int(iv) => {
-                    let ints = v.index.iter().map(|&i| int_abs(&iv.typ, iv.values[i as usize])).collect();
+                    let ints = v
+                        .index
+                        .iter()
+                        .map(|&i| int_abs(&iv.typ, iv.values[i as usize]))
+                        .collect();
                     Int::new(iv.typ.clone(), ints).into()
                 }
                 _ => pick(&self.abs(&v.any), &v.index),
@@ -267,7 +275,11 @@ impl Rounder {
             // Only the viewed slots of a view of floats (see `Abs::abs`).
             Any::View(v) => match &v.any {
                 Any::Float(f) => {
-                    let floats = v.index.iter().map(|&i| (self.f)(f.values[i as usize])).collect();
+                    let floats = v
+                        .index
+                        .iter()
+                        .map(|&i| (self.f)(f.values[i as usize]))
+                        .collect();
                     new_float(&f.typ, floats)
                 }
                 _ => pick(&self.round(&v.any), &v.index),

@@ -165,7 +165,10 @@ fn plain(vec: &Any) -> bool {
         | Any::Bytes(_)
         | Any::String(_)
         | Any::Null(_) => true,
-        Any::Record(r) => r.fields.iter().all(|f| !matches!(view_under(f), Any::Super(_))),
+        Any::Record(r) => r
+            .fields
+            .iter()
+            .all(|f| !matches!(view_under(f), Any::Super(_))),
         Any::Const(c) => plain(&c.any),
         Any::View(v) => plain(&v.any),
         Any::Dict(d) => plain(&d.any),

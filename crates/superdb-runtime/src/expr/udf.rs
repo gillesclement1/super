@@ -181,7 +181,7 @@ impl Udf {
         match &mut self.body {
             Body::Compiled(e) => e.eval(this),
             Body::Pooled { pool, key, compile } => {
-                if this.len() > 0 {
+                if !this.is_empty() {
                     RECURSIONS.with(|r| r.set(r.get() + 1));
                 }
                 let pool = pool.upgrade();

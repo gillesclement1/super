@@ -285,7 +285,8 @@ fn lookup_shared_map(vec: &Any, index_vec: &Any) -> Option<(Any, Vec<u32>)> {
             let mut keys = HashMap::with_capacity((end - start) as usize);
             for off in start..end {
                 // the first matching key wins, as in lookup_map
-                keys.entry(value_at(&mut b, &m.keys, off).1.to_vec()).or_insert(off);
+                keys.entry(value_at(&mut b, &m.keys, off).1.to_vec())
+                    .or_insert(off);
             }
             keys
         });

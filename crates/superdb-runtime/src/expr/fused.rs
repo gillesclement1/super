@@ -934,8 +934,8 @@ mod tests {
             (&d.values[..], &xs.values[..]),
             (&[2.0, 4.0][..], &[1.0, 2.0][..])
         );
-        assert_eq!(superdb_vector::bool_value(&r.fields[2], 0), false);
-        assert_eq!(superdb_vector::bool_value(&r.fields[2], 1), true);
+        assert!(!superdb_vector::bool_value(&r.fields[2], 0));
+        assert!(superdb_vector::bool_value(&r.fields[2], 1));
     }
 
     #[test]

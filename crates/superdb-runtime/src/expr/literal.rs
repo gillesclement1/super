@@ -36,9 +36,11 @@ impl Evaluator for Literal {
         if matches!(self.val, Value::Null) {
             return Null::new(this.len()).into();
         }
-        let vec = self
-            .vec
-            .get_or_insert_with(|| Const::from_super_value(&self.sctx, &self.val, 1).any.clone());
+        let vec = self.vec.get_or_insert_with(|| {
+            Const::from_super_value(&self.sctx, &self.val, 1)
+                .any
+                .clone()
+        });
         Const::new(vec.clone(), this.len()).into()
     }
 

@@ -502,7 +502,9 @@ enum FloatOperand<'a> {
 fn float_operand(vec: &Any) -> Option<FloatOperand<'_>> {
     match vec {
         Any::Float(v) => Some(FloatOperand::Flat(&v.values)),
-        Any::Const(c) if matches!(c.any, Any::Float(_)) => Some(FloatOperand::Const(float_value(vec, 0))),
+        Any::Const(c) if matches!(c.any, Any::Float(_)) => {
+            Some(FloatOperand::Const(float_value(vec, 0)))
+        }
         _ => None,
     }
 }
