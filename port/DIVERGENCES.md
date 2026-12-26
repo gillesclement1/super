@@ -6498,3 +6498,25 @@ merging duplicate members.
 - Where: `crates/superdb-runtime/src/op/unnest.rs` (`UNNEST_OUT`,
   `UNNEST_FIRST`).  Tests: `a_vector_of_few_values_is_unnested_whole`,
   `a_long_vector_is_unnested_a_slice_at_a_time`.
+
+## runtime: a recursive function is not spread for its memo
+
+- What: a function of one argument whose body makes a recursive call
+  (its own, or that of a function it calls) is not evaluated on several
+  threads for its memo (see "a function's values for its memo are
+  evaluated on several threads"): its values are evaluated on one
+  thread, as before patch 31.
+- Why: a recursion evaluates the values of a vector together, each of
+  its calls shared by all the values still recursing; pieces of the
+  vector each make those calls again.  The pairwise sum of the spatial
+  library (`_gs_sum`) over the 58,060 rings of 13,340 municipalities
+  took 0.35 s on 2 threads instead of 0.17 s on one, and its threads
+  waited on the pool of the recursive bodies; `geo_area` on those
+  municipalities went from 1.06 s to 1.22 s on 2 threads, and from
+  1.08 s to 2.0-2.4 s on 14.  It is back to 1.05 s and 1.10 s;
+  `st_intersects` keeps its gain (0.08 s on 2 threads, 0.07 s on 14).
+- Where: `crates/superdb-runtime/src/rungen/udf.rs` (`compile_udf`,
+  `recurses`), `crates/superdb-runtime/src/context.rs`
+  (`udf_copies_compiled`, for tests).  Test:
+  `crates/superdb-runtime/tests/udf_spread.rs`
+  (`a_recursive_function_is_not_spread`).

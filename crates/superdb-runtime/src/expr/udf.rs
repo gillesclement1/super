@@ -405,7 +405,10 @@ impl Udf {
                 break;
             };
             match compile() {
-                Ok(body) => self.copies.push(body),
+                Ok(body) => {
+                    self.rctx.count_udf_copy();
+                    self.copies.push(body);
+                }
                 Err(_) => break,
             }
         }
