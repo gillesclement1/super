@@ -6773,3 +6773,28 @@ merging duplicate members.
   `set_recursive`), `crates/superdb-runtime/src/rungen/udf.rs`
   (`compile_udf`, the builder's `recurses`).  Test:
   `ztests/runtime/ztests/expr/function/udf-recursive-distinct-ints.yaml`.
+
+## runtime: values and where on several threads merge the vectors of one type of a dynamic
+
+- What: before cutting a vector into pieces for its threads, the
+  operator that evaluates `values` and `where` on several threads
+  (`SUPER_THREADS`, itself an extension) merges the vectors of one type
+  under a dynamic, at any depth of records, into one vector, when the
+  dynamic has so many that a piece would hold fewer than 64 rows of
+  each on average.  Views of one vector merge into one view of it,
+  dictionaries of one vector into one dictionary; a union is left as
+  it is.  The values are the same, slot for slot; the output is the
+  same.
+- Why: a join gives one vector per group of matches, all of one type,
+  their rows interleaved.  Cut into pieces of 2,048 rows, such a dynamic
+  was ripped in each piece into as many vectors of a few rows each as
+  it had groups there, and the expressions ran on each: a geodesic
+  distance after a join (k nearest neighbours) cost five times more on
+  two threads than on one.  A dynamic of a few vectors stays as it is:
+  each may view a vector that a function evaluates once per distinct
+  value (point in polygon after a join).
+- Where: `crates/superdb-runtime/src/op/parallel.rs` (`merged`,
+  `merge_kept`, `Parallel::fill`).  Tests:
+  `merges_the_vectors_of_one_type_of_a_dynamic`,
+  `keeps_the_views_of_one_vector`,
+  `ztests/runtime/ztests/op/parallel/values-join-groups.yaml`.

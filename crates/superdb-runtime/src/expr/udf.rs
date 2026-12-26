@@ -289,7 +289,7 @@ fn distinct_slots(arg: &Any) -> Option<(Any, Vec<u32>)> {
 
 /// The address of the vector `v` holds, to tell whether two views see
 /// the same vector.
-fn vec_addr(v: &Any) -> Option<usize> {
+pub(crate) fn vec_addr(v: &Any) -> Option<usize> {
     fn a<T>(x: &std::sync::Arc<T>) -> Option<usize> {
         Some(std::sync::Arc::as_ptr(x) as usize)
     }

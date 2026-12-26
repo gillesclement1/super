@@ -1601,6 +1601,7 @@ runtime/ztests/op/optional-fields.yaml/2  87829052
 runtime/ztests/op/optional-fields.yaml/3  8580fa47
 runtime/ztests/op/optional-fields.yaml/4  01808e96
 runtime/ztests/op/output-subquery.yaml  0f87ba0a
+runtime/ztests/op/parallel/values-join-groups.yaml  76b8b4a0
 runtime/ztests/op/parallel/values-where.yaml  18ac7ee3
 runtime/ztests/op/pass.yaml  313fd2e7
 runtime/ztests/op/put-1.yaml  597cdece

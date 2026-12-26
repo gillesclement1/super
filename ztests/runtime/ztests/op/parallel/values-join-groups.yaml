@@ -1,0 +1,31 @@
+# values on several threads (SUPER_THREADS) after a join, whose output holds
+# one vector per group of matches, the rows of the groups interleaved: the
+# output of one thread, in the same order, with a recursive function of
+# several arguments.  A script test: SUPER_THREADS is an experimental
+# setting.
+script: |
+  super -f bsup -o left.bsup -c "values range(40000) | unnest this | values {id:this, k:this % 500}"
+  super -f bsup -o right.bsup -c "values range(500) | unnest this | values {k:this, n:this % 40}"
+  SUPER_THREADS=1 super -s -c "$(cat q.spq)" > one.sup
+  SUPER_THREADS=4 super -s -c "$(cat q.spq)" > four.sup
+  cmp one.sup four.sup && echo same
+  super -s -c "count()" one.sup
+  super -s -c "id < 3" one.sup
+
+inputs:
+  - name: q.spq
+    data: |
+      fn s(a, b, k): (k <= 0 ? a : s(a + b * 0.5, b + 1.0, k - 1))
+      from left.bsup
+      | join (from right.bsup) as {L, R} on L.k = R.k
+      | values {id:L.id, v:s(L.id * 1.0, R.n * 0.5, R.n)}
+      | sort id
+
+outputs:
+  - name: stdout
+    data: |
+      same
+      40000
+      {id:0,v:0.}
+      {id:1,v:1.25}
+      {id:2,v:3.5}

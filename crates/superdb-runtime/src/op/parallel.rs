@@ -271,14 +271,15 @@ impl Parallel {
         let mut assigned: Vec<Vec<(usize, Any)>> = vec![Vec::new(); nthreads];
         for (k, (b, _)) in batches.iter().enumerate() {
             let n = b.len();
+            let src = merged(b, size);
             let mut start = 0;
             while start < n {
                 let end = (start + size).min(n);
                 let piece = if start == 0 && end == n {
-                    b.clone()
+                    src.clone()
                 } else {
                     let index: Vec<u32> = (start..end).collect();
-                    cut(b, &index)
+                    cut(&src, &index)
                 };
                 let i = owner.len();
                 assigned[i % nthreads].push((i, piece));
@@ -358,6 +359,140 @@ pub fn cut(vec: &Any, index: &[u32]) -> Any {
         Any::Named(m) => Named::new(m.typ.clone(), cut(&m.any, index)).into(),
         _ => pick(vec, index),
     }
+}
+
+/// `vec` with the vectors of one type under a dynamic merged into one, at
+/// any depth of records, when the dynamic has so many that a piece of
+/// `size` rows would hold fewer than 64 rows of each on average: a join
+/// gives one vector per group of matches, the rows of the groups
+/// interleaved, and the expressions would be ripped, in each piece, into
+/// as many vectors of a few rows each as the piece has groups.  A
+/// dynamic of a few vectors is left as it is (each of its vectors may
+/// view one the expressions evaluate once per distinct value, see
+/// `Udf::call_memo`).  The same values, slot for slot.
+fn merged(vec: &Any, size: u32) -> Any {
+    match vec {
+        Any::Dynamic(d) if d.values.len() as u64 * 64 > u64::from(size) => {
+            same_type_views(d).unwrap_or_else(|| vec.clone())
+        }
+        Any::Record(r)
+            if r.fields
+                .iter()
+                .any(|f| matches!(f, Any::Dynamic(_) | Any::Record(_))) =>
+        {
+            Record::new(
+                r.typ.clone(),
+                r.fields.iter().map(|f| merged(f, size)).collect(),
+                vec.len(),
+            )
+            .into()
+        }
+        _ => vec.clone(),
+    }
+}
+
+/// A dynamic whose vectors all have one type, merged with its views kept:
+/// views of one vector (the rows a join repeats) become one view of it,
+/// so that what evaluates once per distinct value under a view (see
+/// `Udf::call_memo`) still does.  Records, and views of records, merge
+/// field by field.  `None` when the vectors' types differ.
+fn same_type_views(d: &superdb_vector::Dynamic) -> Option<Any> {
+    let typ = d.values[0].typ();
+    if d.values.iter().any(|v| v.typ() != typ) {
+        return None;
+    }
+    merge_kept(&d.tags, &d.values)
+}
+
+/// The vectors `vals` of one type, slot `s` of the result taken from
+/// `vals[tags[s]]` in turn (see [`same_type_views`]).
+fn merge_kept(tags: &[u32], vals: &[Any]) -> Option<Any> {
+    // Views of records pushed into their fields.
+    let pushed: Vec<Any> = vals
+        .iter()
+        .map(|v| match v {
+            Any::View(w) => match &w.any {
+                Any::Record(r) => Record::new(
+                    r.typ.clone(),
+                    r.fields.iter().map(|f| pick(f, &w.index)).collect(),
+                    w.index.len() as u32,
+                )
+                .into(),
+                _ => v.clone(),
+            },
+            _ => v.clone(),
+        })
+        .collect();
+    if let Some(Any::Record(first)) = pushed.first()
+        && pushed.iter().all(|v| matches!(v, Any::Record(_)))
+    {
+        let fields = (0..first.fields.len())
+            .map(|j| {
+                let fs: Vec<Any> = pushed
+                    .iter()
+                    .map(|v| match v {
+                        Any::Record(r) => r.fields[j].clone(),
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                merge_kept(tags, &fs)
+            })
+            .collect::<Option<Vec<Any>>>()?;
+        return Some(Record::new(first.typ.clone(), fields, tags.len() as u32).into());
+    }
+    if let Some(Any::View(first)) = pushed.first() {
+        let base = crate::expr::udf::vec_addr(&first.any);
+        if base.is_some()
+            && pushed
+                .iter()
+                .all(|v| matches!(v, Any::View(w) if crate::expr::udf::vec_addr(&w.any) == base))
+        {
+            let mut next = vec![0usize; pushed.len()];
+            let index = tags
+                .iter()
+                .map(|&t| {
+                    let Any::View(w) = &pushed[t as usize] else {
+                        unreachable!()
+                    };
+                    let i = w.index[next[t as usize]];
+                    next[t as usize] += 1;
+                    i
+                })
+                .collect();
+            return Some(View::new(first.any.clone(), index).into());
+        }
+    }
+    if let Some(Any::Dict(first)) = pushed.first() {
+        let base = crate::expr::udf::vec_addr(&first.any);
+        if base.is_some()
+            && pushed
+                .iter()
+                .all(|v| matches!(v, Any::Dict(w) if crate::expr::udf::vec_addr(&w.any) == base))
+        {
+            let mut next = vec![0usize; pushed.len()];
+            let mut counts = vec![0u32; first.any.len() as usize];
+            let index: Vec<u8> = tags
+                .iter()
+                .map(|&t| {
+                    let Any::Dict(w) = &pushed[t as usize] else {
+                        unreachable!()
+                    };
+                    let i = w.index[next[t as usize]];
+                    next[t as usize] += 1;
+                    counts[i as usize] += 1;
+                    i
+                })
+                .collect();
+            return Some(Dict::new(first.any.clone(), index, counts).into());
+        }
+    }
+    // Anything else is copied but a union (or a view of one): its members
+    // keep views of the vectors they come from (the polygons a join
+    // repeats, say), which a copy would lose.
+    pushed
+        .iter()
+        .all(|v| !matches!(superdb_vector::under(v), Any::Union(_)) && !matches!(v, Any::View(w) if matches!(superdb_vector::under(&w.any), Any::Union(_))))
+        .then(|| superdb_vector::merge(tags, &pushed))
 }
 
 /// What `w` gives for `piece`.
@@ -582,6 +717,70 @@ mod tests {
             let w = i64::from(in_worker());
             Some(Int::new(Type::INT64, vec![w; vec.len() as usize]).into())
         }
+    }
+
+    /// Gives each value, plus 1 000 000 when the vector it came in was a
+    /// dynamic (ripped by the expressions into a vector per member).
+    struct Flat;
+
+    impl BatchFn for Flat {
+        fn apply(&mut self, vec: &Any) -> Option<Any> {
+            std::thread::sleep(MIN_COST);
+            let d = if matches!(vec, Any::Dynamic(_)) {
+                1_000_000
+            } else {
+                0
+            };
+            let vals = (0..vec.len()).map(|i| int_value(vec, i) + d).collect();
+            Some(Int::new(Type::INT64, vals).into())
+        }
+    }
+
+    #[test]
+    fn merges_the_vectors_of_one_type_of_a_dynamic() {
+        // A dynamic of 100 vectors of int64, their rows interleaved, as a
+        // join gives: the threads see one vector of int64 for each piece,
+        // the same values in the same order.
+        let n = 3 * MAX_PIECE as i64;
+        let tags: Vec<u32> = (0..n).map(|i| (i % 100) as u32).collect();
+        let values: Vec<Any> = (0..100)
+            .map(|t| Int::new(Type::INT64, (0..n).filter(|i| i % 100 == t).collect()).into())
+            .collect();
+        let d: Any = superdb_vector::Dynamic::new(tags, values).into();
+        let make: MakeWork = Box::new(|| Ok(Box::new(Flat) as Box<dyn BatchFn>));
+        let mut p = Parallel::new(Box::new(VecPuller::new(vec![d])), Box::new(Flat), make, 2);
+        let mut out = Vec::new();
+        while let Some(v) = p.pull(false).unwrap() {
+            out.extend((0..v.len()).map(|i| int_value(&v, i)));
+        }
+        // The probe's rows on the calling thread, as they come; the rest
+        // merged.
+        let mut want: Vec<i64> = (0..MAX_PIECE as i64).map(|i| i + 1_000_000).collect();
+        want.extend(MAX_PIECE as i64..n);
+        assert_eq!(out, want);
+    }
+
+    #[test]
+    fn keeps_the_views_of_one_vector() {
+        // Two views of one vector under a dynamic merge into one view of
+        // it (what a function evaluates once per distinct value of);
+        // views of two vectors are copied.
+        let base = ints(100, 4);
+        let a: Any = View::new(base.clone(), vec![0, 2]).into();
+        let b: Any = View::new(base.clone(), vec![3, 1]).into();
+        let d: Any = superdb_vector::Dynamic::new(vec![0, 1, 1, 0], vec![a.clone(), b]).into();
+        let Any::View(m) = merged(&d, 64) else {
+            panic!("not a view")
+        };
+        assert_eq!(m.index, vec![0, 3, 1, 2]);
+        let c: Any = View::new(ints(200, 2), vec![1, 0]).into();
+        let d: Any = superdb_vector::Dynamic::new(vec![1, 0, 0, 1], vec![a, c]).into();
+        let m = merged(&d, 64);
+        assert!(!matches!(m, Any::Dynamic(_)));
+        assert_eq!(
+            (0..4).map(|i| int_value(&m, i)).collect::<Vec<_>>(),
+            [201, 100, 102, 200]
+        );
     }
 
     #[test]
