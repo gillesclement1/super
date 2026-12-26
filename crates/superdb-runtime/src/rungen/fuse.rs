@@ -40,6 +40,8 @@ struct Fuser<'a> {
 enum Res {
     One(usize),
     List(Vec<Part>),
+    /// A record of fixed fields, each an operation.
+    Record(Vec<(String, usize)>),
 }
 
 impl Builder {
@@ -67,6 +69,14 @@ impl Builder {
                 }
                 let rctx = f.b.rctx.clone();
                 return Some(Fused::new_list(&rctx, leaves, f.ops, spreads, parts));
+            }
+            Res::Record(fields) => {
+                let mut leaves = Vec::with_capacity(f.leaves.len());
+                for l in &f.leaves {
+                    leaves.push(f.b.compile_expr(l).ok()?);
+                }
+                let rctx = f.b.rctx.clone();
+                return Some(Fused::new_record(&rctx, leaves, f.ops, fields));
             }
         };
         if matches!(f.ops[top], Op::Leaf(_)) {
@@ -113,6 +123,22 @@ impl Fuser<'_> {
                     return None;
                 }
                 Some(Res::List(parts))
+            }
+            dag::Expr::RecordExpr(r) => {
+                let mut fields: Vec<(String, usize)> = Vec::with_capacity(r.elems.len());
+                for el in &r.elems {
+                    let dag::RecordElem::Field(fd) = el else {
+                        return None;
+                    };
+                    if fields.iter().any(|(n, _)| *n == fd.name) {
+                        return None;
+                    }
+                    fields.push((fd.name.clone(), self.op(fd.value.as_ref()?, env)?));
+                }
+                if fields.is_empty() {
+                    return None;
+                }
+                Some(Res::Record(fields))
             }
             dag::Expr::CallExpr(call) => {
                 if let Some(f) = self.b.defs.func(&call.tag).cloned()

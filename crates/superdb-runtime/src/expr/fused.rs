@@ -111,6 +111,8 @@ pub struct Fused {
     /// parts, in order.
     spreads: Vec<BoxEval>,
     parts: Option<Vec<Part>>,
+    /// For a record result: its fields' names and operations.
+    fields: Option<Vec<(String, usize)>>,
     rctx: Option<std::sync::Arc<crate::context::Context>>,
 }
 
@@ -121,6 +123,7 @@ impl Fused {
             ops,
             spreads: Vec::new(),
             parts: None,
+            fields: None,
             rctx: None,
         }
     }
@@ -138,6 +141,24 @@ impl Fused {
             ops,
             spreads,
             parts: Some(parts),
+            fields: None,
+            rctx: Some(rctx.clone()),
+        }
+    }
+
+    /// A lambda whose result is a record of the fields `fields`.
+    pub fn new_record(
+        rctx: &std::sync::Arc<crate::context::Context>,
+        leaves: Vec<BoxEval>,
+        ops: Vec<Op>,
+        fields: Vec<(String, usize)>,
+    ) -> Fused {
+        Fused {
+            leaves,
+            ops,
+            spreads: Vec::new(),
+            parts: None,
+            fields: Some(fields),
             rctx: Some(rctx.clone()),
         }
     }
@@ -153,6 +174,9 @@ impl Fused {
         let types = self.types(&inputs)?;
         if self.parts.is_some() {
             return self.eval_list(this, &inputs, &types, n);
+        }
+        if self.fields.is_some() {
+            return self.eval_record(&inputs, &types, n);
         }
         let out_ty = *types.last()?;
         let mut out = match out_ty {
@@ -321,6 +345,57 @@ impl Fused {
         };
         let typ = self.rctx.as_ref()?.sctx.lookup_type_array(&values.typ());
         Some(Array::new(typ, offsets, values).into())
+    }
+
+    /// A record result: each field's values over all the elements.
+    fn eval_record(&mut self, inputs: &[Input], types: &[Ty], n: usize) -> Option<Any> {
+        let fields = self.fields.clone()?;
+        let mut cols: Vec<Col> = fields
+            .iter()
+            .map(|(_, i)| match types[*i] {
+                Ty::I => Col::I(Vec::with_capacity(n)),
+                Ty::F => Col::F(Vec::with_capacity(n)),
+                Ty::B => Col::B(Vec::with_capacity(n)),
+            })
+            .collect();
+        let mut start = 0;
+        while start < n {
+            let end = (start + CHUNK).min(n);
+            let mut chunk = self.run_all(inputs, types, start, end)?;
+            for (k, (_, i)) in fields.iter().enumerate() {
+                // A field may repeat an operation: its values are copied.
+                let c = match &chunk[*i] {
+                    Col::I(v) => Col::I(v.clone()),
+                    Col::F(v) => Col::F(v.clone()),
+                    Col::B(v) => Col::B(v.clone()),
+                };
+                match (&mut cols[k], c) {
+                    (Col::I(o), Col::I(c)) => o.extend(c),
+                    (Col::F(o), Col::F(c)) => o.extend(c),
+                    (Col::B(o), Col::B(c)) => o.extend(c),
+                    _ => return None,
+                }
+            }
+            chunk.clear();
+            start = end;
+        }
+        let sctx = &self.rctx.as_ref()?.sctx;
+        let mut tfields = Vec::with_capacity(fields.len());
+        let mut vecs: Vec<Any> = Vec::with_capacity(fields.len());
+        for ((name, _), col) in fields.iter().zip(cols) {
+            let v: Any = match col {
+                Col::I(v) => Int::new(Type::INT64, v).into(),
+                Col::F(v) => Float::new(Type::FLOAT64, v).into(),
+                Col::B(v) => Bool::new(bits(&v)).into(),
+            };
+            tfields.push(superdb::Field {
+                name: name.clone(),
+                ty: v.typ(),
+            });
+            vecs.push(v);
+        }
+        let typ = sctx.lookup_type_record(tfields).ok()?;
+        Some(superdb_vector::Record::new(typ, vecs, n as u32).into())
     }
 
     /// The type of each operation, or `None` if one doesn't type.
@@ -828,6 +903,39 @@ mod tests {
             parts,
         );
         assert!(g.eval(&x).is_none());
+    }
+
+    #[test]
+    fn a_record_of_fixed_fields() {
+        // {d:x * 2.0, x:x, b:x > 1.5} for x = 1, 2.
+        let rctx = crate::context::Context::new(superdb::Context::new());
+        let x = floats(&[1.0, 2.0]);
+        let ops = vec![
+            Op::Leaf(0),
+            Op::Float(2.0),
+            Op::Arith(ArithOp::Mul, 0, 1),
+            Op::Float(1.5),
+            Op::Cmp(CmpOp::Gt, 0, 3),
+        ];
+        let fields = vec![
+            ("d".to_string(), 2),
+            ("x".to_string(), 0),
+            ("b".to_string(), 4),
+        ];
+        let mut f = Fused::new_record(&rctx, vec![Box::new(Given(x.clone()))], ops, fields);
+        let Some(Any::Record(r)) = f.eval(&x) else {
+            panic!("a record");
+        };
+        assert_eq!(r.len(), 2);
+        let (Any::Float(d), Any::Float(xs)) = (&r.fields[0], &r.fields[1]) else {
+            panic!("floats");
+        };
+        assert_eq!(
+            (&d.values[..], &xs.values[..]),
+            (&[2.0, 4.0][..], &[1.0, 2.0][..])
+        );
+        assert_eq!(superdb_vector::bool_value(&r.fields[2], 0), false);
+        assert_eq!(superdb_vector::bool_value(&r.fields[2], 1), true);
     }
 
     #[test]

@@ -6644,3 +6644,18 @@ merging duplicate members.
   of the time of `st_centroid` (profile).
 - Where: `crates/superdb-runtime/src/expr/agg/sum.rs` (`add_to`).  Test:
   `ztests/runtime/ztests/expr/function/reduce-sum-runs.yaml`.
+
+## runtime: a fused lambda can give a record of fixed fields
+
+- What: as for an array of fixed length, the lambda of `map` or
+  `map_at` evaluated in one pass can give a record literal whose fields
+  are each fused arithmetic, `{c:px * qy - qx * py, sx:px + qx}`: each
+  field is a column of the program, put into one record vector.  A
+  record with a spread or a repeated field name isn't fused.
+- Why: a library computes several values per element (the terms of an
+  edge in a centroid) as a record; each field was an expression
+  evaluated over vectors per operator, and the record built from them.
+- Where: `crates/superdb-runtime/src/rungen/fuse.rs` (`result`),
+  `crates/superdb-runtime/src/expr/fused.rs` (`Fused::new_record`,
+  `eval_record`).  Tests: `fused.rs` (`a_record_of_fixed_fields`),
+  `ztests/runtime/ztests/expr/function/map-fused-record.yaml`.

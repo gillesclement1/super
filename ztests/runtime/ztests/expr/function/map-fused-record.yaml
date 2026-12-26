@@ -1,0 +1,21 @@
+# A lambda of map whose result is a record of fixed fields, each fused
+# arithmetic, is evaluated in one pass (fused).  Its results are those of
+# the record expression: elements of two types (an int among floats)
+# give up.  A script test: fusion is not in Go.
+script: |
+  super -s -I q.spq
+
+inputs:
+  - name: q.spq
+    data: |
+      fn edge2(px, py, qx, qy): ( {c:px * qy - qx * py, sx:px + qx, sy:py + qy} )
+      fn edge(e, x0, y0): ( edge2(e[0][0]::float64 - x0, e[0][1]::float64 - y0, e[1][0]::float64 - x0, e[1][1]::float64 - y0) )
+      fn mix(p): ( {a:p[0], b:p[0] > 2.0, n:p[1]::int64} )
+      fn dup(p): ( {a:p[0], b:p[0] * 2.0} )
+      values {r:[[0.0,0.0],[4.0,0.0],[4.0,3.0],[0.0,3.0],[0.0,0.0]], s:[[1.0,2.5],[3,4]]}
+      | values {e:map(pairs(r), &edge, 1.0, 1.0), m:map(r, &mix), d:map(s, &dup), n:map(s, &mix)}
+
+outputs:
+  - name: stdout
+    data: |
+      {e:[{c:4.,sx:2.,sy:-2.},{c:9.,sx:6.,sy:1.},{c:8.,sx:2.,sy:4.},{c:3.,sx:-2.,sy:1.}],m:[{a:0.,b:false,n:0},{a:4.,b:true,n:0},{a:4.,b:true,n:3},{a:0.,b:false,n:3},{a:0.,b:false,n:0}],d:[{a:1.,b:2.},{a:3,b:6.}],n:[{a:1.,b:false,n:2},{a:3,b:true,n:4}]}
