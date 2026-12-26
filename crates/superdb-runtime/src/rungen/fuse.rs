@@ -13,13 +13,21 @@ use crate::expr::fused::{ArithOp, CmpOp, Fused, MathFn, Op, Part};
 /// The deepest the functions of a lambda are inlined.
 const MAX_INLINE: usize = 64;
 
+/// The most operations a program holds: a recursion that no literal
+/// bounds stops there, and the lambda isn't fused.
+const MAX_OPS: usize = 8192;
+
 /// What a parameter of an inlined function stands for: an expression of
-/// the element (a path, which fields and indexes extend), or an operation
-/// of the program.
+/// the element (a path, which fields and indexes extend), an operation
+/// of the program, or a record of fixed fields, each an operation or a
+/// record (a value of the program, not of the element).
 #[derive(Clone)]
 enum Bound {
     Path(dag::Expr),
     Op(usize),
+    Rec(Vec<(String, Bound)>),
+    /// An array of fixed length (a literal, a slice of one by literals).
+    Arr(Vec<Bound>),
 }
 
 /// The program being built.
@@ -32,6 +40,11 @@ struct Fuser<'a> {
     /// The spreads of an array result (`...p[2:]`): expressions of the
     /// element, compiled as usual.
     spreads: Vec<dag::Expr>,
+    /// Set once the program holds [`MAX_OPS`] operations: nothing more
+    /// is fused.
+    over: bool,
+    /// The constants of the program, by kind and bits.
+    consts: HashMap<(u8, u64), usize>,
 }
 
 /// The result of a lambda: one operation, or the parts of an array of
@@ -54,6 +67,8 @@ impl Builder {
             leaves: Vec::new(),
             stack: Vec::new(),
             spreads: Vec::new(),
+            over: false,
+            consts: HashMap::new(),
         };
         let e = dag::Expr::CallExpr(Box::new(call.clone()));
         let top = match f.result(&e, None)? {
@@ -175,12 +190,19 @@ impl Fuser<'_> {
             // A path stays a path, so its fields and indexes are
             // leaves; anything else is computed by the program.
             let bound = if is_path(a) {
-                Bound::Path(elem_expr(a, env)?)
+                // A parameter of a record stays that record.
+                match lookup(a, env) {
+                    Some(b) => b,
+                    None => Bound::Path(elem_expr(a, env)?),
+                }
             } else {
                 let (ops, leaves) = (self.ops.len(), self.leaves.len());
-                match self.op(a, env) {
-                    Some(i) => Bound::Op(i),
+                match self.value(a, env) {
+                    Some(b) => b,
                     None => {
+                        if self.over {
+                            return None;
+                        }
                         // What the attempt added is dropped.
                         self.ops.truncate(ops);
                         self.leaves.truncate(leaves);
@@ -194,8 +216,231 @@ impl Fuser<'_> {
     }
 
     fn push(&mut self, op: Op) -> usize {
+        // A constant is computed once: an earlier one of the same value
+        // (still in the program) is reused.
+        let key = match op {
+            Op::Int(x) => Some((0u8, x as u64)),
+            Op::Float(x) => Some((1u8, x.to_bits())),
+            Op::Bool(x) => Some((2u8, x as u64)),
+            _ => None,
+        };
+        if let Some(key) = key {
+            if let Some(&i) = self.consts.get(&key)
+                && i < self.ops.len()
+                && same_const(&self.ops[i], &op)
+            {
+                return i;
+            }
+            self.consts.insert(key, self.ops.len());
+        }
         self.ops.push(op);
         self.ops.len() - 1
+    }
+
+    /// `push`, unless the program is full.
+    fn push_checked(&mut self, op: Op) -> Option<usize> {
+        if self.over || self.ops.len() >= MAX_OPS {
+            self.over = true;
+            return None;
+        }
+        Some(self.push(op))
+    }
+
+    /// The value of `e`: a record of fixed fields (a record expression,
+    /// with spreads of records; a parameter bound to one, or a field of
+    /// one; a conditional of two records of the same fields, field by
+    /// field; a call of a function giving one), or one operation.
+    fn value(&mut self, e: &dag::Expr, env: Option<&HashMap<String, Bound>>) -> Option<Bound> {
+        use dag::Expr;
+        if self.over {
+            return None;
+        }
+        match e {
+            Expr::RecordExpr(r) => {
+                let mut fields: Vec<(String, Bound)> = Vec::with_capacity(r.elems.len());
+                for el in &r.elems {
+                    match el {
+                        dag::RecordElem::Field(fd) => {
+                            let v = self.value(fd.value.as_ref()?, env)?;
+                            match fields.iter_mut().find(|(n, _)| *n == fd.name) {
+                                Some(f) => f.1 = v,
+                                None => fields.push((fd.name.clone(), v)),
+                            }
+                        }
+                        dag::RecordElem::Spread(sp) => {
+                            let Bound::Rec(rf) = self.value(sp.expr.as_ref()?, env)? else {
+                                return None;
+                            };
+                            for (n, v) in rf {
+                                match fields.iter_mut().find(|(m, _)| *m == n) {
+                                    Some(f) => f.1 = v,
+                                    None => fields.push((n, v)),
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(Bound::Rec(fields))
+            }
+            Expr::ArrayExpr(a) => {
+                let mut out = Vec::with_capacity(a.elems.len());
+                for el in &a.elems {
+                    let dag::VectorElem::VectorValue(v) = el else {
+                        return None;
+                    };
+                    out.push(self.value(v.expr.as_ref()?, env)?);
+                }
+                Some(Bound::Arr(out))
+            }
+            Expr::SliceExpr(x) if !x.base1 => {
+                let Bound::Arr(a) = self.value(x.expr.as_ref()?, env)? else {
+                    return None;
+                };
+                let mut bound = |b: &Option<dag::Expr>, dflt: usize| -> Option<usize> {
+                    match b {
+                        None => Some(dflt),
+                        Some(b) => {
+                            let i = self.op(b, env)?;
+                            match self.ops[i] {
+                                Op::Int(v) if v >= 0 && (v as usize) <= a.len() => Some(v as usize),
+                                _ => None,
+                            }
+                        }
+                    }
+                };
+                let (from, to) = (bound(&x.from, 0)?, bound(&x.to, a.len())?);
+                Some(Bound::Arr(a.get(from..to.max(from))?.to_vec()))
+            }
+            Expr::IndexExpr(x) if !x.base1 && lookup(e, env).is_none() && !is_path(e) => {
+                let Bound::Arr(a) = self.value(x.expr.as_ref()?, env)? else {
+                    return None;
+                };
+                let i = self.op(x.index.as_ref()?, env)?;
+                match self.ops[i] {
+                    Op::Int(v) if v >= 0 => a.get(v as usize).cloned(),
+                    _ => None,
+                }
+            }
+            Expr::ThisExpr(_) | Expr::DotExpr(_) | Expr::IndexExpr(_)
+                if lookup(e, env).is_some() =>
+            {
+                lookup(e, env)
+            }
+            Expr::DotExpr(d) => match self.value(d.lhs.as_ref()?, env)? {
+                Bound::Rec(fields) => fields
+                    .into_iter()
+                    .find(|(n, _)| *n == d.rhs)
+                    .map(|(_, v)| v),
+                _ => None,
+            },
+            Expr::CondExpr(c) => {
+                let k = self.op(c.cond.as_ref()?, env)?;
+                if let Op::Bool(b) = self.ops[k] {
+                    let chosen = if b { &c.then } else { &c.r#else };
+                    return self.value(chosen.as_ref()?, env);
+                }
+                let a = self.value(c.then.as_ref()?, env)?;
+                let b = self.value(c.r#else.as_ref()?, env)?;
+                self.cond(k, a, b)
+            }
+            Expr::CallExpr(call) if self.b.defs.func(&call.tag).is_some() => {
+                let f = self.b.defs.func(&call.tag).cloned()?;
+                if self.stack.len() >= MAX_INLINE || f.params.len() != call.args.len() {
+                    return None;
+                }
+                let inner = self.bind(&f.params, &call.args, env)?;
+                self.stack.push(call.tag.clone());
+                let out = self.value(f.expr.as_ref()?, Some(&inner));
+                self.stack.pop();
+                out
+            }
+            _ => Some(Bound::Op(self.op(e, env)?)),
+        }
+    }
+
+    /// `k ? a : b` of two values, a record field by field.
+    fn cond(&mut self, k: usize, a: Bound, b: Bound) -> Option<Bound> {
+        match (a, b) {
+            (Bound::Op(x), Bound::Op(y)) => Some(Bound::Op(self.push_checked(Op::Cond(k, x, y))?)),
+            (Bound::Arr(x), Bound::Arr(y)) if x.len() == y.len() => {
+                let mut out = Vec::with_capacity(x.len());
+                for (v, w) in x.into_iter().zip(y) {
+                    out.push(self.cond(k, v, w)?);
+                }
+                Some(Bound::Arr(out))
+            }
+            (Bound::Rec(x), Bound::Rec(mut y)) => {
+                if x.len() != y.len() {
+                    return None;
+                }
+                let mut out = Vec::with_capacity(x.len());
+                for (n, v) in x {
+                    let j = y.iter().position(|(m, _)| *m == n)?;
+                    let (_, w) = y.swap_remove(j);
+                    out.push((n, self.cond(k, v, w)?));
+                }
+                Some(Bound::Rec(out))
+            }
+            _ => None,
+        }
+    }
+
+    /// An int, float or bool constant of operation `i`.
+    fn constant(&self, i: usize) -> Option<&Op> {
+        match &self.ops[i] {
+            o @ (Op::Int(_) | Op::Float(_) | Op::Bool(_)) => Some(o),
+            _ => None,
+        }
+    }
+
+    /// `l op r` of two constants, where its value is certain: integer
+    /// `+ - *` without overflow, comparisons of two ints, of two floats
+    /// (no NaN) or of two bools, `and` and `or` of two bools.
+    fn fold(&self, op: &str, l: usize, r: usize) -> Option<Op> {
+        use std::cmp::Ordering;
+        let (x, y) = (self.constant(l)?, self.constant(r)?);
+        let ord = match (x, y) {
+            (Op::Int(a), Op::Int(b)) => {
+                match op {
+                    "+" => return a.checked_add(*b).map(Op::Int),
+                    "-" => return a.checked_sub(*b).map(Op::Int),
+                    "*" => return a.checked_mul(*b).map(Op::Int),
+                    _ => {}
+                }
+                a.cmp(b)
+            }
+            (Op::Float(a), Op::Float(b)) => {
+                // The same arithmetic as the program's, done once.
+                let v = match op {
+                    "+" => Some(a + b),
+                    "-" => Some(a - b),
+                    "*" => Some(a * b),
+                    "/" => Some(a / b),
+                    _ => None,
+                };
+                if let Some(v) = v {
+                    return (!v.is_nan()).then_some(Op::Float(v));
+                }
+                a.partial_cmp(b)?
+            }
+            (Op::Bool(a), Op::Bool(b)) => match op {
+                "and" => return Some(Op::Bool(*a && *b)),
+                "or" => return Some(Op::Bool(*a || *b)),
+                "==" => return Some(Op::Bool(a == b)),
+                "!=" => return Some(Op::Bool(a != b)),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(Op::Bool(match op {
+            "==" => ord == Ordering::Equal,
+            "!=" => ord != Ordering::Equal,
+            "<" => ord == Ordering::Less,
+            "<=" => ord != Ordering::Greater,
+            ">" => ord == Ordering::Greater,
+            ">=" => ord != Ordering::Less,
+            _ => return None,
+        }))
     }
 
     fn leaf(&mut self, e: dag::Expr) -> usize {
@@ -260,15 +505,24 @@ impl Fuser<'_> {
                 }
                 let a = self.op(l, env)?;
                 let c = self.op(r, env)?;
-                Some(self.push(match (arith, cmp, b.op.as_str()) {
+                if let Some(k) = self.fold(b.op.as_str(), a, c) {
+                    return self.push_checked(k);
+                }
+                self.push_checked(match (arith, cmp, b.op.as_str()) {
                     (Some(o), _, _) => Op::Arith(o, a, c),
                     (_, Some(o), _) => Op::Cmp(o, a, c),
                     (_, _, "and") => Op::And(a, c),
                     _ => Op::Or(a, c),
-                }))
+                })
             }
             Expr::UnaryExpr(u) => {
                 let a = self.op(u.operand.as_ref()?, env)?;
+                match (u.op.as_str(), &self.ops[a]) {
+                    ("-", Op::Float(x)) => return Some(self.push(Op::Float(-x))),
+                    ("-", Op::Int(x)) if *x != i64::MIN => return Some(self.push(Op::Int(-x))),
+                    ("!", Op::Bool(x)) => return Some(self.push(Op::Bool(!x))),
+                    _ => {}
+                }
                 match u.op.as_str() {
                     "!" => Some(self.push(Op::Not(a))),
                     "-" => Some(self.push(Op::Neg(a))),
@@ -277,20 +531,47 @@ impl Fuser<'_> {
             }
             Expr::CondExpr(c) => {
                 let k = self.op(c.cond.as_ref()?, env)?;
+                // A constant condition (a literal bound to a parameter,
+                // say) leaves one branch: a recursion it bounds ends.
+                if let Op::Bool(t) = self.ops[k] {
+                    return self.op(
+                        if t {
+                            c.then.as_ref()?
+                        } else {
+                            c.r#else.as_ref()?
+                        },
+                        env,
+                    );
+                }
                 let a = self.op(c.then.as_ref()?, env)?;
                 let b = self.op(c.r#else.as_ref()?, env)?;
-                Some(self.push(Op::Cond(k, a, b)))
+                self.push_checked(Op::Cond(k, a, b))
             }
             Expr::CallExpr(call) => self.call(e, call, env),
-            Expr::ThisExpr(t) => {
-                if let Some(env) = env
-                    && let [first] = t.chain.as_slice()
-                    && let Some(Bound::Op(i)) = env.get(&first.id)
-                {
-                    return Some(*i);
+            Expr::IndexExpr(_) | Expr::SliceExpr(_) | Expr::ArrayExpr(_)
+                if lookup(e, env).is_none() && !is_path(e) =>
+            {
+                match self.value(e, env)? {
+                    Bound::Op(i) => Some(i),
+                    _ => None,
                 }
-                self.as_leaf(e, env)
             }
+            Expr::ThisExpr(_) | Expr::DotExpr(_) | Expr::IndexExpr(_) => match lookup(e, env) {
+                Some(Bound::Op(i)) => Some(i),
+                Some(Bound::Rec(_) | Bound::Arr(_)) => None,
+                Some(Bound::Path(_)) | None => {
+                    if let Expr::DotExpr(d) = e
+                        && !is_path(e)
+                        && let Some(Bound::Rec(fields)) = self.value(d.lhs.as_ref()?, env)
+                    {
+                        return match fields.into_iter().find(|(n, _)| *n == d.rhs)? {
+                            (_, Bound::Op(i)) => Some(i),
+                            _ => None,
+                        };
+                    }
+                    self.as_leaf(e, env)
+                }
+            },
             _ => self.as_leaf(e, env),
         }
     }
@@ -314,15 +595,18 @@ impl Fuser<'_> {
         env: Option<&HashMap<String, Bound>>,
     ) -> Option<usize> {
         if let Some(f) = self.b.defs.func(&call.tag).cloned() {
-            if self.stack.len() >= MAX_INLINE
-                || self.stack.contains(&call.tag)
-                || f.params.len() != call.args.len()
-            {
+            // A recursive function is inlined too: a constant condition
+            // (`k <= 1` of a literal) ends it, or the depth or the size of
+            // the program, and then the lambda isn't fused.
+            if self.over || self.stack.len() >= MAX_INLINE || f.params.len() != call.args.len() {
                 return self.as_leaf(e, env);
             }
             let inner = self.bind(&f.params, &call.args, env)?;
             self.stack.push(call.tag.clone());
-            let out = self.op(f.expr.as_ref()?, Some(&inner));
+            let out = match self.value(f.expr.as_ref()?, Some(&inner)) {
+                Some(Bound::Op(i)) => Some(i),
+                _ => None,
+            };
             self.stack.pop();
             return out;
         }
@@ -356,6 +640,21 @@ impl Fuser<'_> {
                 }))
             }
             "pi" if call.args.is_empty() => Some(self.push(Op::Float(std::f64::consts::PI))),
+            // The length of an array of the program is known.
+            "len"
+                if call.args.len() == 1
+                    && !is_path(&call.args[0])
+                    && matches!(
+                        call.args[0],
+                        dag::Expr::ArrayExpr(_) | dag::Expr::SliceExpr(_)
+                    )
+                    || matches!(call.args.as_slice(), [a] if matches!(lookup(a, env), Some(Bound::Arr(_)))) =>
+            {
+                match self.value(&call.args[0], env)? {
+                    Bound::Arr(a) => Some(self.push(Op::Int(a.len() as i64))),
+                    _ => None,
+                }
+            }
             "round" => one(self, Op::Round),
             "abs" => one(self, Op::Abs),
             "sqrt" => one(self, Op::Sqrt),
@@ -387,6 +686,56 @@ impl Fuser<'_> {
             }
             _ => self.as_leaf(e, env),
         }
+    }
+}
+
+/// Whether two constants are the same (a float bit for bit).
+fn same_const(a: &Op, b: &Op) -> bool {
+    match (a, b) {
+        (Op::Int(x), Op::Int(y)) => x == y,
+        (Op::Float(x), Op::Float(y)) => x.to_bits() == y.to_bits(),
+        (Op::Bool(x), Op::Bool(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// What `e`, a parameter or a field of one (`s.lam`), stands for when
+/// it is a value of the program: an operation or a record.  `None` for
+/// anything else (a path of the element, say).
+fn lookup(e: &dag::Expr, env: Option<&HashMap<String, Bound>>) -> Option<Bound> {
+    match e {
+        dag::Expr::ThisExpr(t) => {
+            let (first, rest) = t.chain.split_first()?;
+            let mut b = env?.get(&first.id)?;
+            for c in rest {
+                let Bound::Rec(fields) = b else {
+                    return None;
+                };
+                b = &fields.iter().find(|(n, _)| *n == c.id)?.1;
+            }
+            match b {
+                Bound::Path(_) => None,
+                b => Some(b.clone()),
+            }
+        }
+        dag::Expr::DotExpr(d) => match lookup(d.lhs.as_ref()?, env)? {
+            Bound::Rec(fields) => fields
+                .into_iter()
+                .find(|(n, _)| *n == d.rhs)
+                .map(|(_, v)| v),
+            _ => None,
+        },
+        dag::Expr::IndexExpr(x) if !x.base1 => {
+            let Bound::Arr(a) = lookup(x.expr.as_ref()?, env)? else {
+                return None;
+            };
+            let dag::Expr::PrimitiveExpr(p) = x.index.as_ref()? else {
+                return None;
+            };
+            let i: usize = p.value.parse().ok()?;
+            a.into_iter().nth(i)
+        }
+        _ => None,
     }
 }
 
@@ -445,7 +794,7 @@ fn elem_expr(e: &dag::Expr, env: Option<&HashMap<String, Bound>>) -> Option<dag:
             };
             let first = t.chain.first()?;
             match env.get(&first.id)? {
-                Bound::Op(_) => return None,
+                Bound::Op(_) | Bound::Rec(_) | Bound::Arr(_) => return None,
                 Bound::Path(p) => {
                     let mut out = p.clone();
                     for c in &t.chain[1..] {

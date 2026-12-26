@@ -1050,6 +1050,7 @@ runtime/ztests/expr/function/map-at.yaml/1  50d1e7ea
 runtime/ztests/expr/function/map-at.yaml/2  11add988
 runtime/ztests/expr/function/map-fused-array.yaml  f89fc368
 runtime/ztests/expr/function/map-fused-record.yaml  dd3a786d
+runtime/ztests/expr/function/map-fused-recursion.yaml  9c742e45
 runtime/ztests/expr/function/map-view.yaml  85f87f72
 runtime/ztests/expr/function/nameof.yaml  cfa0ba3d
 runtime/ztests/expr/function/nest_dotted.yaml/1  c2625510

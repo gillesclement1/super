@@ -6687,3 +6687,26 @@ merging duplicate members.
 - Where: `crates/superdb-runtime/src/rungen/fuse.rs` (`call`, `op`),
   `crates/superdb-runtime/src/expr/fused.rs` (`Op::Math`, `Atan2`,
   `Pow`, `Floor`, `Ceil`).
+
+## runtime: a fused lambda goes through records, arrays and a bounded recursion
+
+- What: the functions a fused lambda inlines may pass values that are
+  records of fixed fields (a record literal, a spread of one with fields
+  replaced, `{...s, lam:nl}`, a field of one, a conditional of two
+  records of the same fields, field by field) and arrays of fixed
+  length (a literal, a slice of one by literals, its length, an element
+  by a literal); a parameter bound to a value of the program is passed
+  on to the next function.  Constants are folded where the value is
+  certain (integer `+ - *` without overflow, float `+ - * /` that isn't
+  NaN, comparisons, `and`, `or`, `!`, `-`) and shared; a conditional
+  whose condition is a constant keeps one branch.  So a recursive
+  function is inlined when a literal bounds it (`k <= 1 ? q : f(...,
+  k - 1)`); otherwise the depth (64) or the size of the program (8192
+  operations) stops it and the lambda isn't fused.
+- Why: a library's geodesic (Vincenty's iteration to its fixed point,
+  ten steps at most) keeps its state in records and recurses on a step
+  count; its edge area uses a polynomial's coefficients from a constant
+  array.
+- Where: `crates/superdb-runtime/src/rungen/fuse.rs` (`value`, `cond`,
+  `fold`, `lookup`, `push`).  Test:
+  `ztests/runtime/ztests/expr/function/map-fused-recursion.yaml`.
