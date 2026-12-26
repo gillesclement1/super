@@ -6431,3 +6431,22 @@ merging duplicate members.
   already exists", as superdb/super#7826 does.
 - Where: `crates/superdb-db/src/tables.rs` (`Store::add`); Go's
   `db/tables/store.go`.  Checked by `store` in `tables.rs`.
+
+## optimizer: a filter isn't lifted past a values operator that computes its field with a function
+
+- What: Go lifts a filter above the values operator before it by
+  substituting each field's expression for its use in the filter.  Here
+  a filter isn't lifted when a field it uses is computed by a call to a
+  user-defined function (directly or as a lambda), a subquery or a map:
+  the operators stay in their order.  A field computed by operators and
+  built-in functions alone is still lifted, down to the scan.  Results
+  are the same.
+- Why: lifting computes the field twice, once in the filter and once in
+  the values, and with an expensive function that is the cost
+  of the query doubled.  `values {pid, r:f(g)} | where r is not null |
+  values {pid, x:r.x, y:r.y}` took 0.90 s on 2 threads and 0.70 s on 14
+  where the function alone took 0.42 s and 0.22 s; it now takes 0.43 s
+  and 0.23 s.
+- Where: `crates/superdb-compiler/src/optimizer/mod.rs`
+  (`lift_filter_ops`, `refers_to_costly_field`, `is_costly`).  Test:
+  `ztests/compiler/ztests/lift-filter-udf.yaml`.
