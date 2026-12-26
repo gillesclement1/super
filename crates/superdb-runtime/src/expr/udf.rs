@@ -106,6 +106,12 @@ pub struct Udf {
 /// first, timing them.
 const SPREAD_HEAD: u32 = 16;
 
+thread_local! {
+    /// The calls of recursive bodies made on this thread (see
+    /// [`Udf::call_base`]).
+    static RECURSIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The least time the values of a vector would take on one thread, from
 /// the time of its first ones, for [`Udf::call_base`] to spread them.
 const SPREAD_COST: std::time::Duration = std::time::Duration::from_millis(4);
@@ -175,6 +181,9 @@ impl Udf {
         match &mut self.body {
             Body::Compiled(e) => e.eval(this),
             Body::Pooled { pool, key, compile } => {
+                if this.len() > 0 {
+                    RECURSIONS.with(|r| r.set(r.get() + 1));
+                }
                 let pool = pool.upgrade();
                 let mut body = match pool.as_ref().and_then(|p| p.checkout(*key)) {
                     Some(body) => body,
@@ -375,7 +384,8 @@ impl Udf {
     /// [`SPREAD_HEAD`] values are evaluated on this thread and timed;
     /// when the rest would take at least [`SPREAD_COST`] on one thread,
     /// it is cut into pieces that copies of the body evaluate on the
-    /// query's threads, put back in order.  Not when the query runs on
+    /// query's threads, put back in order: small pieces, or one per
+    /// thread when the first values made a recursive call.  Not when the query runs on
     /// one thread, nor on a thread that already evaluates pieces of a
     /// spread operator or function: those threads are busy.  The results
     /// are those of the body on the whole vector, value for value.
@@ -395,8 +405,14 @@ impl Udf {
         let cut = crate::op::parallel::cut;
         let head: Vec<u32> = (0..SPREAD_HEAD).collect();
         let start = std::time::Instant::now();
+        let calls = RECURSIONS.with(|r| r.get());
         let first = self.eval_body(&cut(&this, &head));
         let rest = n - SPREAD_HEAD;
+        // A recursion on the first values: one piece per thread.  A
+        // recursion evaluates the values of a vector together, each of its
+        // calls shared by the values still recursing, and every piece makes
+        // those calls again.
+        let recursed = RECURSIONS.with(|r| r.get()) != calls;
         if start.elapsed() * (rest / SPREAD_HEAD) < SPREAD_COST {
             return self.eval_body(&this);
         }
@@ -405,10 +421,7 @@ impl Udf {
                 break;
             };
             match compile() {
-                Ok(body) => {
-                    self.rctx.count_udf_copy();
-                    self.copies.push(body);
-                }
+                Ok(body) => self.copies.push(body),
                 Err(_) => break,
             }
         }
@@ -418,8 +431,10 @@ impl Udf {
         let mut bodies: Vec<&mut BoxEval> = vec![main];
         bodies.extend(self.copies.iter_mut());
         // Pieces of a few values each, taken in turn, so that the threads
-        // finish together when values cost unevenly.
-        let piece = rest.div_ceil(bodies.len() as u32 * 32).max(1);
+        // finish together when values cost unevenly; after a recursion, one
+        // piece per thread.
+        let per = if recursed { 1 } else { 32 };
+        let piece = rest.div_ceil(bodies.len() as u32 * per).max(1);
         let npieces = rest.div_ceil(piece);
         let next = std::sync::atomic::AtomicU32::new(0);
         let this = &this;
@@ -449,6 +464,7 @@ impl Udf {
                 .flat_map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
                 .collect()
         });
+        self.rctx.count_udf_pieces(outs.len());
         outs.sort_by_key(|(i, _)| *i);
         let mut parts = vec![first];
         parts.extend(outs.into_iter().map(|(_, o)| o));

@@ -24,8 +24,8 @@ pub struct Context {
     /// The bodies of recursive calls to user-defined functions compiled
     /// while the query runs (see [`Udf`](crate::expr::udf::Udf)).
     udf_bodies: AtomicUsize,
-    /// See [`Context::udf_copies_compiled`].
-    udf_copies: AtomicUsize,
+    /// See [`Context::udf_pieces_spread`].
+    udf_pieces: AtomicUsize,
     /// For each function of one argument (by tag), the vector under the
     /// views it was last called on and its results on each of that
     /// vector's values, shared by the copies of the function on all the
@@ -80,7 +80,7 @@ impl Context {
             cancel_rx: rx,
             unsupported: Mutex::new(None),
             udf_bodies: AtomicUsize::new(0),
-            udf_copies: AtomicUsize::new(0),
+            udf_pieces: AtomicUsize::new(0),
             udf_memo: UdfMemo::default(),
             probing: false,
             flushers: Mutex::default(),
@@ -104,7 +104,7 @@ impl Context {
             cancel_rx: rx,
             unsupported: Mutex::new(None),
             udf_bodies: AtomicUsize::new(0),
-            udf_copies: AtomicUsize::new(0),
+            udf_pieces: AtomicUsize::new(0),
             udf_memo: UdfMemo::default(),
             probing: true,
             flushers: Mutex::default(),
@@ -139,16 +139,16 @@ impl Context {
         self.udf_bodies.load(Ordering::Relaxed)
     }
 
-    /// Counts a copy of a function's body compiled to evaluate it on
-    /// several threads.
-    pub(crate) fn count_udf_copy(&self) {
-        self.udf_copies.fetch_add(1, Ordering::Relaxed);
+    /// Counts `n` pieces of a vector a function evaluated on several
+    /// threads.
+    pub(crate) fn count_udf_pieces(&self, n: usize) {
+        self.udf_pieces.fetch_add(n, Ordering::Relaxed);
     }
 
-    /// The number of copies of functions' bodies compiled while the query
-    /// ran to evaluate them on several threads, for tests.
-    pub fn udf_copies_compiled(&self) -> usize {
-        self.udf_copies.load(Ordering::Relaxed)
+    /// The number of pieces of vectors that functions evaluated on several
+    /// threads while the query ran, for tests.
+    pub fn udf_pieces_spread(&self) -> usize {
+        self.udf_pieces.load(Ordering::Relaxed)
     }
 
     /// Registers `f` to write changes the query has made but not yet

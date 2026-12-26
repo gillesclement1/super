@@ -6520,3 +6520,27 @@ merging duplicate members.
   (`udf_copies_compiled`, for tests).  Test:
   `crates/superdb-runtime/tests/udf_spread.rs`
   (`a_recursive_function_is_not_spread`).
+
+## runtime: a recursion is spread one piece per thread
+
+- What: replaces the rule of "a recursive function is not spread for
+  its memo".  A function of one argument whose first values (the 16 it
+  times) made a recursive call is spread for its memo in one piece per
+  thread, not in small pieces; one whose recursion they didn't reach (a
+  branch its values don't take) in small pieces, as any other.
+- Why: the rule of patch 33 looked at the body: every function calling
+  one that may recurse (the positions of a geometry, recursive only for a
+  GeometryCollection; the fixed point of Vincenty's formula) lost the
+  threads.  `st_extent` went from 0.14 s to 0.18 s on 2 threads and from
+  0.11 s to 0.18 s on 14; `st_perimeter` from 0.31 s to 0.42 s on 14.
+  One piece per thread makes each call of a recursion once per thread
+  rather than once per small piece: the pairwise sum over 58,060 rings
+  takes 0.15 s on 2 threads and 0.09 s on 14 (0.17 s on one).  With it,
+  `st_extent`, `st_perimeter` and `st_intersects` are back to patch 32's
+  times, and `geo_area` stays at 1.09 s on 2 threads and 1.05 s on 14.
+- Where: `crates/superdb-runtime/src/expr/udf.rs` (`call_base`,
+  `RECURSIONS`), `crates/superdb-runtime/src/context.rs`
+  (`udf_pieces_spread`, for tests); the flag of patch 33 in
+  `crates/superdb-runtime/src/rungen/` is removed.  Test:
+  `crates/superdb-runtime/tests/udf_spread.rs`
+  (`a_recursion_is_spread_in_one_piece_per_thread`).

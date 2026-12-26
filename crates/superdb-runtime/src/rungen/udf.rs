@@ -149,33 +149,24 @@ impl Builder {
             // compiling the body.
             let compile = Box::new(move || b.compile_expr_opt(&f.expr));
             let pool = Arc::downgrade(&pool);
-            self.recurses = true;
             return Ok(Udf::pooled(
                 &self.rctx, &f.name, &f.params, depth, pool, key, compile,
             ));
         }
         self.udf_depths.insert(tag.to_string(), depth);
         let binds = std::mem::take(&mut self.binds_names);
-        let recurses = std::mem::take(&mut self.recurses);
         let body = self.compile_expr_opt(&f.expr);
         let body_binds = self.binds_names;
-        let body_recurses = self.recurses;
         self.binds_names |= binds;
-        self.recurses |= recurses;
         self.udf_depths.remove(tag);
         let mut udf = Udf::new(&self.rctx, &f.name, &f.params, depth, body?);
         udf.set_tag(tag);
         // More copies of the body, compiled as this one, for evaluating it
         // on the values of a vector on several threads (see
-        // `Udf::set_spread`), when nothing in the query has state.  Not
-        // when the body makes a recursive call: a recursion evaluates the
-        // values of a vector together, its calls shared by all of them,
-        // and pieces of the vector would each make them again (a pairwise
-        // sum over 58,060 arrays took twice as long on two threads).
+        // `Udf::set_spread`), when nothing in the query has state.
         if f.params.len() == 1
             && crate::op::parallel::threads() > 1
             && !body_binds
-            && !body_recurses
             && !self.defs.funcs_have_state()
         {
             let mut b = self.fork();
@@ -206,7 +197,6 @@ impl Builder {
             progress: self.progress.clone(),
             nested: self.nested,
             binds_names: false,
-            recurses: false,
         }
     }
 
