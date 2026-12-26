@@ -48,6 +48,9 @@ pub(super) struct Defs {
     /// The query's [`QueryState`]'s pool of the bodies of recursive calls
     /// not running (see [`Udf`]).
     pool: Weak<BodyPool>,
+    /// Whether a function of the query has state or effects (see
+    /// [`super::has_state`]), once known.
+    stateful: Arc<std::sync::OnceLock<bool>>,
 }
 
 impl Defs {
@@ -66,6 +69,7 @@ impl Defs {
             materialized_defs: Arc::new(materialized_defs.to_vec()),
             materialized: Arc::downgrade(&state.materialized),
             pool: Arc::downgrade(&state.pool),
+            stateful: Arc::default(),
         };
         (defs, state)
     }
@@ -88,6 +92,14 @@ impl Defs {
         tags.iter()
             .map(|t| format!("{:?}", self.funcs[*t]))
             .collect()
+    }
+
+    /// Whether a function of the query has state or effects (see
+    /// [`super::has_state`]): the text of every function is searched once.
+    pub(super) fn funcs_have_state(&self) -> bool {
+        *self
+            .stateful
+            .get_or_init(|| super::has_state(&self.funcs_debug()))
     }
 
     /// Whether the body of the function `tag` is a correlated subquery,
@@ -142,10 +154,25 @@ impl Builder {
             ));
         }
         self.udf_depths.insert(tag.to_string(), depth);
+        let binds = std::mem::take(&mut self.binds_names);
         let body = self.compile_expr_opt(&f.expr);
+        let body_binds = self.binds_names;
+        self.binds_names |= binds;
         self.udf_depths.remove(tag);
         let mut udf = Udf::new(&self.rctx, &f.name, &f.params, depth, body?);
         udf.set_tag(tag);
+        // More copies of the body, compiled as this one, for evaluating it
+        // on the values of a vector on several threads (see
+        // `Udf::set_spread`), when nothing in the query has state.
+        if f.params.len() == 1
+            && crate::op::parallel::threads() > 1
+            && !body_binds
+            && !self.defs.funcs_have_state()
+        {
+            let mut b = self.fork();
+            b.udf_depths.insert(tag.to_string(), depth);
+            udf.set_spread(Box::new(move || b.compile_expr_opt(&f.expr)));
+        }
         Ok(udf)
     }
 

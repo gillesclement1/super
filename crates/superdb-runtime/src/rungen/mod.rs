@@ -1073,22 +1073,8 @@ impl Builder {
         if n <= 1 || self.nested > 0 || exprs.is_empty() {
             return Ok(None);
         }
-        let text = format!("{exprs:?}{}", self.defs.funcs_debug());
-        const STATEFUL: &[&str] = &[
-            "tag: \"now\"",
-            "tag: \"uuid\"",
-            "tag: \"random\"",
-            "tag: \"put\"",
-            "tag: \"get\"",
-            "tag: \"deref\"",
-            "tag: \"resolve\"",
-            "materialized: true",
-            "Scan {",
-            "LoadOp {",
-            "OutputOp {",
-            "DebugOp {",
-        ];
-        if STATEFUL.iter().any(|p| text.contains(p)) {
+        let text = format!("{exprs:?}");
+        if has_state(&text) || self.defs.funcs_have_state() {
             return Ok(None);
         }
         let compile = |b: &mut Builder| {
@@ -1348,6 +1334,28 @@ pub fn eval_on(
     let vec = evaluator.eval(this);
     rctx.check_unsupported()?;
     Ok(vec)
+}
+
+/// Whether the debug text of expressions shows anything with state or
+/// effects, which [`Builder::parallel_work`] doesn't spread: volatile
+/// functions, functions that read tables, uncorrelated subqueries
+/// (shared and cached) and operators that read or write data.
+pub(super) fn has_state(text: &str) -> bool {
+    const STATEFUL: &[&str] = &[
+        "tag: \"now\"",
+        "tag: \"uuid\"",
+        "tag: \"random\"",
+        "tag: \"put\"",
+        "tag: \"get\"",
+        "tag: \"deref\"",
+        "tag: \"resolve\"",
+        "materialized: true",
+        "Scan {",
+        "LoadOp {",
+        "OutputOp {",
+        "DebugOp {",
+    ];
+    STATEFUL.iter().any(|p| text.contains(p))
 }
 
 #[cfg(test)]

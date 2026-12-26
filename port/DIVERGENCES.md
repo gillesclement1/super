@@ -6456,3 +6456,29 @@ merging duplicate members.
   `lookup_type_record`, `lookup_wrapped`) and
   `crates/superdb/src/typedefs.rs` (`find`); Go's `context.go`.  Test:
   `types_found_again_are_the_same_from_every_thread`.
+
+## runtime: a function's values for its memo are evaluated on several threads
+
+- What: when a function of one argument is evaluated once on each value
+  of the vector its argument views (see "a function of one argument is
+  evaluated once per distinct value"), it evaluates the first 16 values
+  on its own thread and times them; when the rest would take at least
+  4 ms on one thread, copies of its body evaluate the rest in small
+  pieces on the query's threads, put back in order.  Not on one thread,
+  not on a thread that already evaluates pieces of a spread `values` or
+  `where` (or of another function), and not when a function of the
+  query has state or effects, or the body binds names (the checks of
+  "values and where run on several threads").  The results are those of
+  the body on the whole vector, value for value.
+- Why: added in Rust (docs/experimental-spatial-engine.md).  The memo
+  runs the first time a join's batch reaches the function, which is on
+  the probe of a spread `values`, on one thread: a point-in-polygon join
+  of 50,000 points with 1,334 polygons prepared all the polygons there
+  (about 90 ms) while the other threads waited.  On 2 threads,
+  `st_intersects` on that join went from 0.12 s to 0.09 s; on 14
+  threads, 0.12 s to 0.08 s.
+- Where: `crates/superdb-runtime/src/expr/udf.rs` (`call_base`),
+  `crates/superdb-runtime/src/rungen/udf.rs` (`compile_udf`, copies of
+  the body), `crates/superdb-runtime/src/op/parallel.rs` (`in_worker`,
+  `mark_worker`).  Tests: `marks_the_threads_it_spreads_on` and the
+  script test `udf-once-per-value-spread.yaml`.

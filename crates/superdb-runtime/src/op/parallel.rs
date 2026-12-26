@@ -85,6 +85,23 @@ pub fn threads() -> usize {
     }
 }
 
+thread_local! {
+    /// Whether this thread evaluates pieces for a [`Parallel`] or for a
+    /// function spread over the threads (see [`in_worker`]).
+    static WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread is one of the threads work is spread on: work it
+/// starts isn't spread again (the threads are busy).
+pub fn in_worker() -> bool {
+    WORKER.with(|w| w.get())
+}
+
+/// Marks this thread as one work is spread on, for [`in_worker`].
+pub fn mark_worker() {
+    WORKER.with(|w| w.set(true));
+}
+
 /// What a piece of a vector gave: the output of a `values`, or the slots
 /// a filter keeps (relative to the piece).
 enum Part {
@@ -284,6 +301,7 @@ impl Parallel {
                 .filter(|(_, a)| !a.is_empty())
                 .map(|(w, a)| {
                     s.spawn(move || {
+                        mark_worker();
                         a.into_iter()
                             .map(|(i, p)| (i, run(w, &p, filter)))
                             .collect::<Vec<_>>()
@@ -329,7 +347,7 @@ impl Parallel {
 /// its fields, which copies the elements of an array field for every row
 /// (an array that `unnest ... with` repeats on each row, say), while a
 /// field cut on its own stays a view.
-fn cut(vec: &Any, index: &[u32]) -> Any {
+pub fn cut(vec: &Any, index: &[u32]) -> Any {
     match vec {
         Any::Record(r) => Record::new(
             r.typ.clone(),
@@ -552,6 +570,38 @@ mod tests {
             std::thread::sleep(MIN_COST);
             Some(vec.clone())
         }
+    }
+
+    /// Gives, for each value, 1 if it was evaluated on a thread the work
+    /// was spread on (see [`in_worker`]), else 0.
+    struct Where;
+
+    impl BatchFn for Where {
+        fn apply(&mut self, vec: &Any) -> Option<Any> {
+            std::thread::sleep(MIN_COST);
+            let w = i64::from(in_worker());
+            Some(Int::new(Type::INT64, vec![w; vec.len() as usize]).into())
+        }
+    }
+
+    #[test]
+    fn marks_the_threads_it_spreads_on() {
+        // The probe's rows on the calling thread, the rest on the threads.
+        let make: MakeWork = Box::new(|| Ok(Box::new(Where) as Box<dyn BatchFn>));
+        let mut p = Parallel::new(
+            Box::new(VecPuller::new(vec![ints(0, 3 * MAX_PIECE as i64)])),
+            Box::new(Where),
+            make,
+            2,
+        );
+        let mut out = Vec::new();
+        while let Some(v) = p.pull(false).unwrap() {
+            out.extend((0..v.len()).map(|i| int_value(&v, i)));
+        }
+        let mut want = vec![0; MAX_PIECE as usize];
+        want.extend(vec![1; 2 * MAX_PIECE as usize]);
+        assert_eq!(out, want);
+        assert!(!in_worker());
     }
 
     #[test]

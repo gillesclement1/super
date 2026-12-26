@@ -88,11 +88,27 @@ pub struct Udf {
     /// The record type of the last call's arguments, by their types: a
     /// call with arguments of the same types reuses it rather than looking
     /// it up in the type context (a hash of the field names and types).
-    arg_type: Option<(Vec<superdb_vector::types::Type>, superdb_vector::types::Type)>,
+    arg_type: Option<(
+        Vec<superdb_vector::types::Type>,
+        superdb_vector::types::Type,
+    )>,
     /// The function's tag, which names it in the query, for the query's
     /// memo of functions of one argument (see [`Udf::call_memo`]).
     tag: Option<String>,
+    /// Compiles another copy of the body, for evaluating it on the values
+    /// of a vector on several threads (see [`Udf::set_spread`]).
+    spread: Option<CompileBody>,
+    /// The copies `spread` compiled.
+    copies: Vec<BoxEval>,
 }
+
+/// The values of a vector [`Udf::call_base`] evaluates on its own thread
+/// first, timing them.
+const SPREAD_HEAD: u32 = 16;
+
+/// The least time the values of a vector would take on one thread, from
+/// the time of its first ones, for [`Udf::call_base`] to spread them.
+const SPREAD_COST: std::time::Duration = std::time::Duration::from_millis(4);
 
 /// A function's body: compiled, or a copy from a pool.
 enum Body {
@@ -149,6 +165,8 @@ impl Udf {
             body,
             arg_type: None,
             tag: None,
+            spread: None,
+            copies: Vec::new(),
         }
     }
 
@@ -332,7 +350,7 @@ impl Udf {
             return None;
         }
         let tag = tag.clone();
-        let out = self.call_each(&[rewrap(arg, v.any.clone())]);
+        let out = self.call_base(rewrap(arg, v.any.clone()));
         let picked = superdb_vector::pick(&out, &v.index);
         let more = if len >= n { u64::from(len - n) + 1 } else { 0 };
         let entry = crate::context::MemoEntry {
@@ -345,37 +363,136 @@ impl Udf {
         Some(picked)
     }
 
+    /// Lets the function evaluate its body on the values of a vector on
+    /// several threads (see [`Udf::call_base`]), with copies of the body
+    /// that `compile` makes.
+    pub fn set_spread(&mut self, compile: CompileBody) {
+        self.spread = Some(compile);
+    }
+
+    /// Evaluates the body on each value of `base`, the vector under the
+    /// views of a memoized call (see [`Udf::call_memo`]).  Its first
+    /// [`SPREAD_HEAD`] values are evaluated on this thread and timed;
+    /// when the rest would take at least [`SPREAD_COST`] on one thread,
+    /// it is cut into pieces that copies of the body evaluate on the
+    /// query's threads, put back in order.  Not when the query runs on
+    /// one thread, nor on a thread that already evaluates pieces of a
+    /// spread operator or function: those threads are busy.  The results
+    /// are those of the body on the whole vector, value for value.
+    fn call_base(&mut self, base: Any) -> Any {
+        let n = base.len();
+        let nthreads = crate::op::parallel::threads();
+        if self.spread.is_none()
+            || nthreads <= 1
+            || n < 4 * SPREAD_HEAD
+            || self.depth > MAX_STACK_DEPTH
+            || crate::op::parallel::in_worker()
+            || !matches!(self.body, Body::Compiled(_))
+        {
+            return self.call_each(&[base]);
+        }
+        let this = self.this_of(&[base]);
+        let cut = crate::op::parallel::cut;
+        let head: Vec<u32> = (0..SPREAD_HEAD).collect();
+        let start = std::time::Instant::now();
+        let first = self.eval_body(&cut(&this, &head));
+        let rest = n - SPREAD_HEAD;
+        if start.elapsed() * (rest / SPREAD_HEAD) < SPREAD_COST {
+            return self.eval_body(&this);
+        }
+        while self.copies.len() + 1 < nthreads {
+            let Some(compile) = self.spread.as_mut() else {
+                break;
+            };
+            match compile() {
+                Ok(body) => self.copies.push(body),
+                Err(_) => break,
+            }
+        }
+        let Body::Compiled(main) = &mut self.body else {
+            return self.eval_body(&this);
+        };
+        let mut bodies: Vec<&mut BoxEval> = vec![main];
+        bodies.extend(self.copies.iter_mut());
+        // Pieces of a few values each, taken in turn, so that the threads
+        // finish together when values cost unevenly.
+        let piece = rest.div_ceil(bodies.len() as u32 * 32).max(1);
+        let npieces = rest.div_ceil(piece);
+        let next = std::sync::atomic::AtomicU32::new(0);
+        let this = &this;
+        let next = &next;
+        let mut outs: Vec<(u32, Any)> = std::thread::scope(|s| {
+            let handles: Vec<_> = bodies
+                .into_iter()
+                .map(|body| {
+                    s.spawn(move || {
+                        crate::op::parallel::mark_worker();
+                        let mut got = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if i >= npieces {
+                                break;
+                            }
+                            let lo = SPREAD_HEAD + i * piece;
+                            let index: Vec<u32> = (lo..(lo + piece).min(n)).collect();
+                            got.push((i, body.eval(&cut(this, &index))));
+                        }
+                        got
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                .collect()
+        });
+        outs.sort_by_key(|(i, _)| *i);
+        let mut parts = vec![first];
+        parts.extend(outs.into_iter().map(|(_, o)| o));
+        crate::expr::chunked::concat(parts)
+    }
+
     /// Evaluates the body on the record of `args`, slot by slot.
     fn call_each(&mut self, args: &[Any]) -> Any {
         let n = args[0].len();
-        let sctx = &self.rctx.sctx;
         if self.depth > MAX_STACK_DEPTH {
             let msg = format!("stack overflow in function {:?}", self.name);
-            return ErrorVec::new_string(sctx, &msg, n).into();
+            return ErrorVec::new_string(&self.rctx.sctx, &msg, n).into();
         }
+        let this = self.this_of(args);
+        self.eval_body(&this)
+    }
+
+    /// The value of `this` for the body: the record of `args`, whose
+    /// fields are named for the parameters.
+    fn this_of(&mut self, args: &[Any]) -> Any {
+        let n = args[0].len();
+        let sctx = &self.rctx.sctx;
         // With no parameters, the call's only argument is `this`, which
         // gives the length.
-        let this: Any = if self.params.is_empty() {
-            Null::new(n).into()
-        } else {
-            let types: Vec<_> = args.iter().take(self.params.len()).map(|a| a.typ()).collect();
-            let typ = match &self.arg_type {
-                Some((t, typ)) if *t == types => typ.clone(),
-                _ => {
-                    let fields = self
-                        .params
-                        .iter()
-                        .zip(&types)
-                        .map(|(p, t)| Field::new(p.clone(), t.clone()))
-                        .collect();
-                    let typ = sctx.must_lookup_type_record(fields);
-                    self.arg_type = Some((types, typ.clone()));
-                    typ
-                }
-            };
-            Record::new(typ, args.to_vec(), n).into()
+        if self.params.is_empty() {
+            return Null::new(n).into();
+        }
+        let types: Vec<_> = args
+            .iter()
+            .take(self.params.len())
+            .map(|a| a.typ())
+            .collect();
+        let typ = match &self.arg_type {
+            Some((t, typ)) if *t == types => typ.clone(),
+            _ => {
+                let fields = self
+                    .params
+                    .iter()
+                    .zip(&types)
+                    .map(|(p, t)| Field::new(p.clone(), t.clone()))
+                    .collect();
+                let typ = sctx.must_lookup_type_record(fields);
+                self.arg_type = Some((types, typ.clone()));
+                typ
+            }
         };
-        self.eval_body(&this)
+        Record::new(typ, args.to_vec(), n).into()
     }
 }
 

@@ -1,0 +1,30 @@
+# A function of one argument evaluated once per distinct value of the
+# vector its argument views, when those values are many and costly: on
+# several threads, its results put back in order, the same as on one
+# thread.  A script test: SUPER_THREADS is an experimental setting.
+script: |
+  super -f bsup -o left.bsup -c "values range(20000) | unnest this | values {id:this, k:this % 400}"
+  super -f bsup -o right.bsup -c "values range(400) | unnest this | values {k:this, n:5000 + this}"
+  super -s -c "$(cat q.spq)" > one.sup
+  SUPER_THREADS=4 super -s -c "$(cat q.spq)" > four.sup
+  cmp one.sup four.sup && echo same
+  super -s -c "count()" one.sup
+  super -s -c "id < 3" one.sup
+
+inputs:
+  - name: q.spq
+    data: |
+      fn w(r): ({k:r.k, s:reduce(map(range(r.n), lambda x: x * x % 7), &sum), e:r.k == 7 ? error("seven") : r.n})
+      from left.bsup
+      | join (from right.bsup) as {L, R} on L.k = R.k
+      | values {id:L.id, w:w(R)}
+      | sort id
+
+outputs:
+  - name: stdout
+    data: |
+      same
+      20000
+      {id:0,w:{k:0,s:9997,e:5000}}
+      {id:1,w:{k:1,s:10001,e:5001}}
+      {id:2,w:{k:2,s:10003,e:5002}}
