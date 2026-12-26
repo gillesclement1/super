@@ -1,0 +1,12 @@
+# sum adds each run of values of one group in a local, in the same
+# order as one by one: 0.1 + 0.3 + 1e16 - 1e16 is 0, as in order.
+script: |
+  super -s -c 'values {a:reduce([1.5,2.5,1e100,-1e100], &sum), b:reduce([[1.0,2.0],[],[3.0]], &sum, 2), c:reduce([1,2,3], &sum), d:reduce([]::[float64], &sum)}'
+  super -s -c 'values {g:1,x:0.1},{g:2,x:0.2},{g:1,x:0.3},{g:1,x:1e16},{g:2,x:1.0},{g:1,x:-1e16} | aggregate s:=sum(x) by g | sort g'
+
+outputs:
+  - name: stdout
+    data: |
+      {a:0.,b:6.,c:6,d:null}
+      {g:1,s:0.}
+      {g:2,s:1.2}

@@ -6631,3 +6631,16 @@ merging duplicate members.
   `st_centroid` on them went from 0.12 s to 0.11 s on 2 threads.
 - Where: `crates/superdb-runtime/src/expr/cast/mod.rs` (`to`,
   `is_number_of_type`).  Test: `ztests/runtime/ztests/expr/cast/number-same-type.yaml`.
+
+## runtime: sum adds each run of a group in a local
+
+- What: the `sum` aggregate (and `reduce(a, &sum)`), on values of its
+  own type not under a view, adds the consecutive values of a group in a
+  local and stores the sum once per run, instead of loading and storing
+  the group's sum for each value.  The values are added in the same
+  order, so the sums are the same to the bit.
+- Why: `reduce(.., &sum)` over the 3 million edges of 13,340
+  municipalities (three sums per ring in a centroid) took about a fifth
+  of the time of `st_centroid` (profile).
+- Where: `crates/superdb-runtime/src/expr/agg/sum.rs` (`add_to`).  Test:
+  `ztests/runtime/ztests/expr/function/reduce-sum-runs.yaml`.

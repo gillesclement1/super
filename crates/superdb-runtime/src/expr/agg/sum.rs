@@ -135,6 +135,22 @@ fn add_to<S: Num>(sums: &mut [S], set: &mut [bool], groups: &[u32], vec: &Any) {
     let Some((vals, index)) = flatten_nums(vec) else {
         return;
     };
+    // Values of the sums' own type, not under a view: each run of one
+    // group added in a local, in the same order.
+    if let (Some(xs), None) = (S::values(&vals), &index) {
+        let mut slot = 0;
+        while slot < groups.len() {
+            let g = groups[slot] as usize;
+            let mut acc = sums[g];
+            while slot < groups.len() && groups[slot] as usize == g {
+                acc = acc.add(xs[slot]);
+                slot += 1;
+            }
+            sums[g] = acc;
+            set[g] = true;
+        }
+        return;
+    }
     for (slot, &g) in groups.iter().enumerate() {
         let i = index.as_ref().map_or(slot, |index| index[slot] as usize);
         sums[g as usize] = sums[g as usize].add(vals.get(i));

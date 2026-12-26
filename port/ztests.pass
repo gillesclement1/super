@@ -1078,6 +1078,7 @@ runtime/ztests/expr/function/position.yaml  a811a9ff
 runtime/ztests/expr/function/pow.yaml  600cce45
 runtime/ztests/expr/function/range.yaml  ce45c4ef
 runtime/ztests/expr/function/reduce-depth.yaml  d6b7aef3
+runtime/ztests/expr/function/reduce-sum-runs.yaml  f5c54f9c
 runtime/ztests/expr/function/reduce.yaml/1  d1a5202a
 runtime/ztests/expr/function/reduce.yaml/2  3671c791
 runtime/ztests/expr/function/regexp-replace.yaml  323007b2
