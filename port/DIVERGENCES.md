@@ -6405,3 +6405,20 @@ merging duplicate members.
   (`ck_call_func`); Go's `compiler/semantic/checker.go` (`callFunc`).
   Test: `ztests/compiler/ztests/checker-func-types.yaml`.  Not yet
   fixed in Go.
+
+## semantic: the body of a scope follows its parent (Go bug, fixed in Rust)
+
+- What: a query that begins with a declaration (`op`, `fn`, `const`,
+  `type`) is a scope.  Go translates the scope's body alone and appends
+  it to its parent (the file arguments of `super -c ... FILE`), so a
+  join with a subquery in the body builds its fork without the parent
+  in its first path: both paths then get the file arguments, and the
+  subquery's `from` reads its input once per row of them.  `op o: (values
+  this) o | join (from side.sup) as {a, b} on a.k == b.k` over three rows
+  joins with six rows of `side.sup` instead of two.  Rust translates the
+  body after its parent, as without the scope.
+- Why: a declaration must not change what a query reads.
+- Where: `crates/superdb-compiler/src/semantic/op.rs` (`scope_op`,
+  `seq_after`); Go's `compiler/semantic/op.go` (its scope op).  Test:
+  `ztests/compiler/ztests/scope-join-subquery.yaml`.  Not yet fixed in
+  Go.
