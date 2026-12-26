@@ -1,0 +1,44 @@
+# A lambda of map whose result is an array of fixed length, each element
+# fused arithmetic and maybe one spread of a slice of the element
+# (`[x, y, ...p[2:]]`, which keeps a third value), is evaluated in one
+# pass (fused).  Its results are those of the array expression: elements
+# of two types make a union element type and an index out of range an
+# error, where the fused form gives up.  A script test: fusion is not in
+# Go.
+script: |
+  super -s -I q.spq
+  super -s -I big.spq
+
+inputs:
+  - name: q.spq
+    data: |
+      fn aff(p, o): ( [o.a * p[0] + o.b * p[1] + o.x, o.d * p[0] + o.e * p[1] + o.y, ...p[2:]] )
+      fn sw(p): ( [p[1], p[0]] )
+      fn mix(p): ( [p[0], p[1] > 1.0] )
+      fn ints(p): ( [p[0], p[1] * 2] )
+      fn far(p): ( [p[0], p[3]] )
+      fn un(p): ( [p[0], 1] )
+      fn mid(p): ( [p[0] + 1.0, ...p[1:], p[0] - 1.0] )
+      values {c:[[1.0,2.0],[3.0,4.0,5.0],[6.0,7.0,8.0,9.0]], r:[[[0.5,1.5]],[[2.0,3.0,4.0]]], i:[[1,2],[3,4]]}
+      | values {
+          a:map(c, &aff, {a:2.0, b:0.0, d:0.0, e:1.0, x:1.0, y:-1.0}),
+          b:map_at(r, 2, &aff, {a:1.0, b:0.0, d:0.0, e:1.0, x:0.5, y:0.5}),
+          s:map(c, &sw),
+          m:map(c, &mix),
+          n:map(i, &ints),
+          d:map(c, &mid),
+          e:map(c, &far),
+          u:map(c, &un)
+        }
+  - name: big.spq
+    data: |
+      fn tr(p): ( [p[0] + 0.5, p[1] - 0.25, ...p[2:]] )
+      values [unnest range(0, 100000) | values this % 3 == 0 ? [this::float64, 1.0, 2.0] : [this::float64, (this % 7)::float64]]
+      | values map(this, &tr)
+      | values {n:len(this), t:typeof(this), x:(unnest this | aggregate sum(this[0])), y:(unnest this | aggregate sum(this[1])), z:(unnest this | where len(this) == 3 | aggregate sum(this[2]))}
+
+outputs:
+  - name: stdout
+    data: |
+      {a:[[3.,1.],[7.,3.,5.],[13.,6.,8.,9.]],b:[[[1.,2.]],[[2.5,3.5,4.]]],s:[[2.,1.],[4.,3.],[7.,6.]],m:[[1.,true],[3.,true],[6.,true]],n:[[1,4],[3,8]],d:[[2.,2.,0.],[4.,4.,5.,2.],[7.,7.,8.,9.,5.]],e:[[1.,error({message:"index out of range",on:3})],[3.,error({message:"index out of range",on:3})],[6.,9.]],u:[[1.,1],[3.,1],[6.,1]]}
+      {n:100000,t:<[[float64]]>,x:5000000000.,y:208327.,z:66668.}

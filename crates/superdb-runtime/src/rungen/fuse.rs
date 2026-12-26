@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use superdb_dag as dag;
 
 use super::Builder;
-use crate::expr::fused::{ArithOp, CmpOp, Fused, Op};
+use crate::expr::fused::{ArithOp, CmpOp, Fused, Op, Part};
 
 /// The deepest the functions of a lambda are inlined.
 const MAX_INLINE: usize = 64;
@@ -29,6 +29,17 @@ struct Fuser<'a> {
     leaves: Vec<dag::Expr>,
     /// The functions being inlined (a recursive one isn't).
     stack: Vec<String>,
+    /// The spreads of an array result (`...p[2:]`): expressions of the
+    /// element, compiled as usual.
+    spreads: Vec<dag::Expr>,
+}
+
+/// The result of a lambda: one operation, or the parts of an array of
+/// fixed length (each element an operation, or a spread of an array of
+/// the element).
+enum Res {
+    One(usize),
+    List(Vec<Part>),
 }
 
 impl Builder {
@@ -40,9 +51,24 @@ impl Builder {
             ops: Vec::new(),
             leaves: Vec::new(),
             stack: Vec::new(),
+            spreads: Vec::new(),
         };
         let e = dag::Expr::CallExpr(Box::new(call.clone()));
-        let top = f.op(&e, None)?;
+        let top = match f.result(&e, None)? {
+            Res::One(top) => top,
+            Res::List(parts) => {
+                let mut leaves = Vec::with_capacity(f.leaves.len());
+                for l in &f.leaves {
+                    leaves.push(f.b.compile_expr(l).ok()?);
+                }
+                let mut spreads = Vec::with_capacity(f.spreads.len());
+                for s in &f.spreads {
+                    spreads.push(f.b.compile_expr(s).ok()?);
+                }
+                let rctx = f.b.rctx.clone();
+                return Some(Fused::new_list(&rctx, leaves, f.ops, spreads, parts));
+            }
+        };
         if matches!(f.ops[top], Op::Leaf(_)) {
             return None;
         }
@@ -60,6 +86,87 @@ impl Builder {
 }
 
 impl Fuser<'_> {
+    /// The result of `e`: an array expression of fixed length (no more
+    /// than one spread of a path or a slice of one, whose elements keep
+    /// their place) at the top of the lambda, through the functions it
+    /// calls, or one operation.
+    fn result(&mut self, e: &dag::Expr, env: Option<&HashMap<String, Bound>>) -> Option<Res> {
+        match e {
+            dag::Expr::ArrayExpr(a) => {
+                let mut parts = Vec::with_capacity(a.elems.len());
+                for el in &a.elems {
+                    match el {
+                        dag::VectorElem::VectorValue(v) => {
+                            parts.push(Part::Value(self.op(v.expr.as_ref()?, env)?));
+                        }
+                        dag::VectorElem::Spread(sp) => {
+                            let x = elem_expr(sp.expr.as_ref()?, env)?;
+                            if !is_path_or_slice(&x) || !self.spreads.is_empty() {
+                                return None;
+                            }
+                            self.spreads.push(x);
+                            parts.push(Part::Spread(self.spreads.len() - 1));
+                        }
+                    }
+                }
+                if !parts.iter().any(|p| matches!(p, Part::Value(_))) {
+                    return None;
+                }
+                Some(Res::List(parts))
+            }
+            dag::Expr::CallExpr(call) => {
+                if let Some(f) = self.b.defs.func(&call.tag).cloned()
+                    && self.stack.len() < MAX_INLINE
+                    && !self.stack.contains(&call.tag)
+                    && f.params.len() == call.args.len()
+                    && matches!(
+                        f.expr,
+                        Some(dag::Expr::ArrayExpr(_)) | Some(dag::Expr::CallExpr(_))
+                    )
+                {
+                    let inner = self.bind(&f.params, &call.args, env)?;
+                    self.stack.push(call.tag.clone());
+                    let out = self.result(f.expr.as_ref()?, Some(&inner));
+                    self.stack.pop();
+                    return out;
+                }
+                Some(Res::One(self.op(e, env)?))
+            }
+            _ => Some(Res::One(self.op(e, env)?)),
+        }
+    }
+
+    /// The parameters `params` of a function bound to its arguments
+    /// `args` in the scope `env`.
+    fn bind(
+        &mut self,
+        params: &[String],
+        args: &[dag::Expr],
+        env: Option<&HashMap<String, Bound>>,
+    ) -> Option<HashMap<String, Bound>> {
+        let mut inner = HashMap::new();
+        for (p, a) in params.iter().zip(args) {
+            // A path stays a path, so its fields and indexes are
+            // leaves; anything else is computed by the program.
+            let bound = if is_path(a) {
+                Bound::Path(elem_expr(a, env)?)
+            } else {
+                let (ops, leaves) = (self.ops.len(), self.leaves.len());
+                match self.op(a, env) {
+                    Some(i) => Bound::Op(i),
+                    None => {
+                        // What the attempt added is dropped.
+                        self.ops.truncate(ops);
+                        self.leaves.truncate(leaves);
+                        Bound::Path(elem_expr(a, env)?)
+                    }
+                }
+            };
+            inner.insert(p.clone(), bound);
+        }
+        Some(inner)
+    }
+
     fn push(&mut self, op: Op) -> usize {
         self.ops.push(op);
         self.ops.len() - 1
@@ -174,26 +281,7 @@ impl Fuser<'_> {
             {
                 return self.as_leaf(e, env);
             }
-            let mut inner = HashMap::new();
-            for (p, a) in f.params.iter().zip(&call.args) {
-                // A path stays a path, so its fields and indexes are
-                // leaves; anything else is computed by the program.
-                let bound = if is_path(a) {
-                    Bound::Path(elem_expr(a, env)?)
-                } else {
-                    let (ops, leaves) = (self.ops.len(), self.leaves.len());
-                    match self.op(a, env) {
-                        Some(i) => Bound::Op(i),
-                        None => {
-                            // What the attempt added is dropped.
-                            self.ops.truncate(ops);
-                            self.leaves.truncate(leaves);
-                            Bound::Path(elem_expr(a, env)?)
-                        }
-                    }
-                };
-                inner.insert(p.clone(), bound);
-            }
+            let inner = self.bind(&f.params, &call.args, env)?;
             self.stack.push(call.tag.clone());
             let out = self.op(f.expr.as_ref()?, Some(&inner));
             self.stack.pop();
@@ -252,6 +340,22 @@ fn is_path(e: &dag::Expr) -> bool {
                 && matches!(i.index, Some(dag::Expr::PrimitiveExpr(_)))
         }
         _ => false,
+    }
+}
+
+/// Whether `e` is a path or a slice of one by literals (`p[2:]`).
+fn is_path_or_slice(e: &dag::Expr) -> bool {
+    match e {
+        dag::Expr::SliceExpr(s) => {
+            s.expr.as_ref().is_some_and(is_path)
+                && s.from
+                    .as_ref()
+                    .is_none_or(|x| matches!(x, dag::Expr::PrimitiveExpr(_)))
+                && s.to
+                    .as_ref()
+                    .is_none_or(|x| matches!(x, dag::Expr::PrimitiveExpr(_)))
+        }
+        e => is_path(e),
     }
 }
 
@@ -315,6 +419,12 @@ fn elem_expr(e: &dag::Expr, env: Option<&HashMap<String, Bound>>) -> Option<dag:
         Expr::UnaryExpr(u) => Expr::UnaryExpr(Box::new(dag::UnaryExpr {
             op: u.op.clone(),
             operand: rec(&u.operand)?,
+        })),
+        Expr::SliceExpr(x) => Expr::SliceExpr(Box::new(dag::SliceExpr {
+            expr: rec(&x.expr)?,
+            from: rec(&x.from)?,
+            to: rec(&x.to)?,
+            base1: x.base1,
         })),
         Expr::CondExpr(c) => Expr::CondExpr(Box::new(dag::CondExpr {
             cond: rec(&c.cond)?,

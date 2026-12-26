@@ -16,7 +16,7 @@
 
 use superdb::Type;
 use superdb_vector::bitvec::Bits;
-use superdb_vector::{Any, Bool, Float, Int, Kind, under};
+use superdb_vector::{Any, Array, Bool, Float, Int, Kind, under};
 
 use super::BoxEval;
 
@@ -94,16 +94,52 @@ enum Input {
     B(Vec<bool>),
 }
 
+/// A part of an array result of fixed length: an element computed by an
+/// operation, or the spread of an array of the element (`...p[2:]`).
+#[derive(Clone, Debug)]
+pub enum Part {
+    Value(usize),
+    Spread(usize),
+}
+
 /// A fused lambda: its leaves and its program, whose last operation is
-/// the result.
+/// the result, or whose parts make an array.
 pub struct Fused {
     leaves: Vec<BoxEval>,
     ops: Vec<Op>,
+    /// For an array result: the spreads (compiled as usual) and the
+    /// parts, in order.
+    spreads: Vec<BoxEval>,
+    parts: Option<Vec<Part>>,
+    rctx: Option<std::sync::Arc<crate::context::Context>>,
 }
 
 impl Fused {
     pub fn new(leaves: Vec<BoxEval>, ops: Vec<Op>) -> Fused {
-        Fused { leaves, ops }
+        Fused {
+            leaves,
+            ops,
+            spreads: Vec::new(),
+            parts: None,
+            rctx: None,
+        }
+    }
+
+    /// A lambda whose result is an array of the parts `parts`.
+    pub fn new_list(
+        rctx: &std::sync::Arc<crate::context::Context>,
+        leaves: Vec<BoxEval>,
+        ops: Vec<Op>,
+        spreads: Vec<BoxEval>,
+        parts: Vec<Part>,
+    ) -> Fused {
+        Fused {
+            leaves,
+            ops,
+            spreads,
+            parts: Some(parts),
+            rctx: Some(rctx.clone()),
+        }
     }
 
     /// The lambda on the elements `this`, or `None` if it can't be fused
@@ -115,6 +151,9 @@ impl Fused {
             inputs.push(flat(&leaf.eval(this), n)?);
         }
         let types = self.types(&inputs)?;
+        if self.parts.is_some() {
+            return self.eval_list(this, &inputs, &types, n);
+        }
         let out_ty = *types.last()?;
         let mut out = match out_ty {
             Ty::I => Col::I(Vec::with_capacity(n)),
@@ -138,6 +177,150 @@ impl Fused {
             Col::F(v) => Float::new(Type::FLOAT64, v).into(),
             Col::B(v) => Bool::new(bits(&v)).into(),
         })
+    }
+
+    /// An array result: each element of the parts of one type (int64,
+    /// float64 or bool), a spread an array of that type, its elements in
+    /// their place; `None` otherwise (a union element type, say).
+    fn eval_list(&mut self, this: &Any, inputs: &[Input], types: &[Ty], n: usize) -> Option<Any> {
+        let parts = self.parts.clone()?;
+        let mut ty = None;
+        for p in &parts {
+            if let Part::Value(i) = p {
+                if ty.is_some_and(|t| t != types[*i]) {
+                    return None;
+                }
+                ty = Some(types[*i]);
+            }
+        }
+        let ty = ty?;
+        let mut spreads = Vec::with_capacity(self.spreads.len());
+        for s in &mut self.spreads {
+            spreads.push(flat_list(&s.eval(this), n, ty)?);
+        }
+        // Each element's columns over all the elements.
+        let wanted: Vec<usize> = parts
+            .iter()
+            .filter_map(|p| match p {
+                Part::Value(i) => Some(*i),
+                Part::Spread(_) => None,
+            })
+            .collect();
+        let mut cols: Vec<Col> = wanted
+            .iter()
+            .map(|_| match ty {
+                Ty::I => Col::I(Vec::with_capacity(n)),
+                Ty::F => Col::F(Vec::with_capacity(n)),
+                Ty::B => Col::B(Vec::with_capacity(n)),
+            })
+            .collect();
+        let mut start = 0;
+        while start < n {
+            let end = (start + CHUNK).min(n);
+            let mut chunk = self.run_all(inputs, types, start, end)?;
+            for (k, i) in wanted.iter().enumerate() {
+                let c = std::mem::replace(&mut chunk[*i], Col::B(Vec::new()));
+                match (&mut cols[k], c) {
+                    (Col::I(o), Col::I(c)) => o.extend(c),
+                    (Col::F(o), Col::F(c)) => o.extend(c),
+                    (Col::B(o), Col::B(c)) => o.extend(c),
+                    _ => return None,
+                }
+            }
+            start = end;
+        }
+        // The offsets, then the values in order.
+        let k = wanted.len() as u32;
+        let mut offsets = Vec::with_capacity(n + 1);
+        offsets.push(0u32);
+        let mut total = 0u32;
+        for r in 0..n {
+            total += k;
+            for (offs, _) in &spreads {
+                total += offs[r + 1] - offs[r];
+            }
+            offsets.push(total);
+        }
+        fn fill<T: Copy>(
+            parts: &[Part],
+            cols: &[&[T]],
+            spreads: &[(&[u32], &[T])],
+            n: usize,
+            total: usize,
+        ) -> Vec<T> {
+            let mut out = Vec::with_capacity(total);
+            if spreads.iter().all(|(_, v)| v.is_empty()) {
+                // No spread has an element (a 2D position): the columns
+                // side by side.
+                if let [a, b] = cols {
+                    for (x, y) in a.iter().zip(b.iter()) {
+                        out.push(*x);
+                        out.push(*y);
+                    }
+                } else {
+                    for r in 0..n {
+                        for c in cols {
+                            out.push(c[r]);
+                        }
+                    }
+                }
+                return out;
+            }
+            for r in 0..n {
+                let mut c = 0;
+                for p in parts {
+                    match p {
+                        Part::Value(_) => {
+                            out.push(cols[c][r]);
+                            c += 1;
+                        }
+                        Part::Spread(s) => {
+                            let (offs, vals) = spreads[*s];
+                            out.extend_from_slice(&vals[offs[r] as usize..offs[r + 1] as usize]);
+                        }
+                    }
+                }
+            }
+            out
+        }
+        let total = total as usize;
+        let values: Any = match ty {
+            Ty::I => {
+                let cs: Vec<&[i64]> = cols
+                    .iter()
+                    .map(|c| if let Col::I(v) = c { &v[..] } else { &[][..] })
+                    .collect();
+                let sp: Vec<(&[u32], &[i64])> = spreads
+                    .iter()
+                    .map(|(o, v)| (&o[..], if let Input::I(v) = v { &v[..] } else { &[][..] }))
+                    .collect();
+                Int::new(Type::INT64, fill(&parts, &cs, &sp, n, total)).into()
+            }
+            Ty::F => {
+                let cs: Vec<&[f64]> = cols
+                    .iter()
+                    .map(|c| if let Col::F(v) = c { &v[..] } else { &[][..] })
+                    .collect();
+                let sp: Vec<(&[u32], &[f64])> = spreads
+                    .iter()
+                    .map(|(o, v)| (&o[..], if let Input::F(v) = v { &v[..] } else { &[][..] }))
+                    .collect();
+                Float::new(Type::FLOAT64, fill(&parts, &cs, &sp, n, total)).into()
+            }
+            Ty::B => {
+                let cs: Vec<&[bool]> = cols
+                    .iter()
+                    .map(|c| if let Col::B(v) = c { &v[..] } else { &[][..] })
+                    .collect();
+                let sp: Vec<(&[u32], &[bool])> = spreads
+                    .iter()
+                    .map(|(o, v)| (&o[..], if let Input::B(v) = v { &v[..] } else { &[][..] }))
+                    .collect();
+                Bool::new(bits(&fill(&parts, &cs, &sp, n, total))).into()
+            }
+        };
+        let typ = self.rctx.as_ref()?.sctx.lookup_type_array(&values.typ());
+        Some(Array::new(typ, offsets, values).into())
     }
 
     /// The type of each operation, or `None` if one doesn't type.
@@ -211,6 +394,18 @@ impl Fused {
     /// The program over the elements `start..end`: the last operation's
     /// values.
     fn run(&self, inputs: &[Input], types: &[Ty], start: usize, end: usize) -> Option<Col> {
+        self.run_all(inputs, types, start, end)?.pop()
+    }
+
+    /// The program over the elements `start..end`: every operation's
+    /// values.
+    fn run_all(
+        &self,
+        inputs: &[Input],
+        types: &[Ty],
+        start: usize,
+        end: usize,
+    ) -> Option<Vec<Col>> {
         let m = end - start;
         let mut cols: Vec<Col> = Vec::with_capacity(self.ops.len());
         for (k, op) in self.ops.iter().enumerate() {
@@ -352,7 +547,7 @@ impl Fused {
             ));
             cols.push(col);
         }
-        cols.pop()
+        Some(cols)
     }
 }
 
@@ -400,6 +595,73 @@ fn flat(v: &Any, n: usize) -> Option<Input> {
                 .collect(),
         ),
     })
+}
+
+/// The offsets and values of `v`, a vector of arrays whose elements are
+/// of type `ty` with no null, error or union among them (maybe under a
+/// view or a constant); `None` otherwise.
+fn flat_list(v: &Any, n: usize, ty: Ty) -> Option<(Vec<u32>, Input)> {
+    if v.len() as usize != n {
+        return None;
+    }
+    let (arr, index): (&Array, Option<Vec<u32>>) = match under(v) {
+        Any::Array(a) => (a, None),
+        Any::View(w) => match under(&w.any) {
+            Any::Array(a) => (a, Some(w.index.clone())),
+            _ => return None,
+        },
+        Any::Const(c) => match under(&c.any) {
+            Any::Array(a) => (a, Some(vec![0; n])),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let et = arr.values.typ();
+    let want = match ty {
+        Ty::I => Type::INT64,
+        Ty::F => Type::FLOAT64,
+        Ty::B => Type::BOOL,
+    };
+    if et != want {
+        return None;
+    }
+    // Rows with no element need no values (the common `...p[2:]` of a
+    // 2D position).
+    let rows = |r: usize| -> usize {
+        match &index {
+            Some(ix) => ix[r] as usize,
+            None => r,
+        }
+    };
+    let mut offsets = Vec::with_capacity(n + 1);
+    offsets.push(0u32);
+    let mut elems: Vec<u32> = Vec::new();
+    for r in 0..n {
+        let row = rows(r);
+        let (a, b) = (arr.offsets[row], arr.offsets[row + 1]);
+        elems.extend(a..b);
+        offsets.push(elems.len() as u32);
+    }
+    if elems.is_empty() {
+        let empty = match ty {
+            Ty::I => Input::I(Vec::new()),
+            Ty::F => Input::F(Vec::new()),
+            Ty::B => Input::B(Vec::new()),
+        };
+        return Some((offsets, empty));
+    }
+    let all = flat(&arr.values, arr.values.len() as usize)?;
+    fn pickv<T: Copy>(v: &[T], elems: &[u32]) -> Vec<T> {
+        elems.iter().map(|e| v[*e as usize]).collect()
+    }
+    Some((
+        offsets,
+        match all {
+            Input::I(v) => Input::I(pickv(&v, &elems)),
+            Input::F(v) => Input::F(pickv(&v, &elems)),
+            Input::B(v) => Input::B(pickv(&v, &elems)),
+        },
+    ))
 }
 
 /// The values of `v`, a float or int vector maybe under views,
@@ -511,6 +773,61 @@ mod tests {
             panic!("ints");
         };
         assert_eq!(v, [4, 4, 4]);
+    }
+
+    /// A leaf or spread that gives a vector fixed in advance.
+    struct Given(Any);
+
+    impl crate::expr::Evaluator for Given {
+        fn eval(&mut self, _: &Any) -> Any {
+            self.0.clone()
+        }
+    }
+
+    fn floats(v: &[f64]) -> Any {
+        Float::new(Type::FLOAT64, v.to_vec()).into()
+    }
+
+    #[test]
+    fn an_array_of_fixed_length() {
+        // [x * 2.0, ...s, x] for x = 1, 2, 3 and s = [], [9], [7, 8].
+        let rctx = crate::context::Context::new(superdb::Context::new());
+        let x = floats(&[1.0, 2.0, 3.0]);
+        let typ = rctx.sctx.lookup_type_array(&Type::FLOAT64);
+        let s: Any = Array::new(typ, vec![0, 0, 1, 3], floats(&[9.0, 7.0, 8.0])).into();
+        let ops = vec![Op::Leaf(0), Op::Float(2.0), Op::Arith(ArithOp::Mul, 0, 1)];
+        let parts = vec![Part::Value(2), Part::Spread(0), Part::Value(0)];
+        let mut f = Fused::new_list(
+            &rctx,
+            vec![Box::new(Given(x.clone()))],
+            ops.clone(),
+            vec![Box::new(Given(s))],
+            parts.clone(),
+        );
+        let Some(Any::Array(out)) = f.eval(&x) else {
+            panic!("an array");
+        };
+        assert_eq!(out.offsets, [0, 2, 5, 9]);
+        let Any::Float(v) = &out.values else {
+            panic!("floats");
+        };
+        assert_eq!(v.values, [2.0, 1.0, 4.0, 9.0, 2.0, 6.0, 7.0, 8.0, 3.0]);
+        // A spread of ints with float elements gives up (a union).
+        let ityp = rctx.sctx.lookup_type_array(&Type::INT64);
+        let si: Any = Array::new(
+            ityp,
+            vec![0, 0, 0, 1],
+            Int::new(Type::INT64, vec![5]).into(),
+        )
+        .into();
+        let mut g = Fused::new_list(
+            &rctx,
+            vec![Box::new(Given(x.clone()))],
+            ops,
+            vec![Box::new(Given(si))],
+            parts,
+        );
+        assert!(g.eval(&x).is_none());
     }
 
     #[test]

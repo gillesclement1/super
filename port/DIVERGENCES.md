@@ -6563,3 +6563,27 @@ merging duplicate members.
 - Where: `crates/superdb-compiler/src/optimizer/mod.rs`
   (`lift_filter_ops`, `refers_to_costly_field`, `is_costly`).  Test:
   `ztests/compiler/ztests/lift-filter-udf.yaml`.
+
+## runtime: a fused lambda can give an array of fixed length
+
+- What: the lambda of `map` or `map_at` evaluated in one pass (see "a
+  lambda of arithmetic is evaluated in one pass") can also give an array
+  whose elements are each such arithmetic, with at most one spread of a
+  path of the element or of a slice of one by literals:
+  `[a * p[0] + b, d * p[1] + e, ...p[2:]]`, the form of a position whose
+  third value is kept.  The elements are computed over flat slices and
+  put side by side into one array vector.  When the elements aren't all
+  of one type (int64, float64 or bool), or the spread isn't an array of
+  that type, it gives up and the array expression is evaluated as usual,
+  so the results are the same (a union element type, an index out of
+  range).
+- Why: each position of a geometry moved by an affine map was an array
+  expression evaluated over vectors per operator.  With the two changes
+  that follow, the lambda alone over the 3 million positions of 13,340
+  municipalities takes 0.08 s on 2 threads instead of 0.10 s, and
+  writing them out 0.17 s instead of 0.20 s.
+- Where: `crates/superdb-runtime/src/rungen/fuse.rs` (`result`, `bind`,
+  `is_path_or_slice`), `crates/superdb-runtime/src/expr/fused.rs`
+  (`Part`, `Fused::new_list`, `eval_list`, `flat_list`).  Tests:
+  `fused.rs` (`an_array_of_fixed_length`),
+  `ztests/runtime/ztests/expr/function/map-fused-array.yaml`.
