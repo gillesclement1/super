@@ -82,11 +82,16 @@ fn remove_dead_fields_from_expr(e: &mut Expr, downstream: &Demand, vol: &Volatil
 #[derive(Default)]
 pub(super) struct Volatile {
     funcs: HashSet<String>,
+    /// The tags of all the query's functions (see [`Volatile::calls_udf`]).
+    udfs: HashSet<String>,
 }
 
 impl Volatile {
     pub(super) fn new(funcs: &[FuncDef]) -> Volatile {
-        let mut v = Volatile::default();
+        let mut v = Volatile {
+            udfs: funcs.iter().map(|f| f.tag.clone()).collect(),
+            ..Volatile::default()
+        };
         // Each pass adds the functions that call one found so far, so this
         // ends, recursive functions included, when a pass adds none.
         loop {
@@ -116,6 +121,33 @@ impl Volatile {
         let mut found = false;
         super::walk::walk_expr(&mut e, &mut VolatileFinder(self, &mut found));
         found
+    }
+}
+
+impl Volatile {
+    /// Whether `e` calls a function the query defines.
+    pub(super) fn calls_udf(&self, e: &Expr) -> bool {
+        let mut e = e.clone();
+        let mut found = false;
+        super::walk::walk_expr(&mut e, &mut UdfFinder(&self.udfs, &mut found));
+        found
+    }
+}
+
+struct UdfFinder<'a>(&'a HashSet<String>, &'a mut bool);
+
+impl super::walk::Visitor for UdfFinder<'_> {
+    fn expr(&mut self, e: &mut Expr) {
+        if let Expr::CallExpr(call) = e
+            && self.0.contains(&call.tag)
+        {
+            *self.1 = true;
+        }
+    }
+    fn lambda(&mut self, call: &mut superdb_dag::CallExpr) {
+        if self.0.contains(&call.tag) {
+            *self.1 = true;
+        }
     }
 }
 

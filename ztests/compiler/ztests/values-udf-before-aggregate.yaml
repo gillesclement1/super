@@ -1,0 +1,31 @@
+# A values operator that calls a user-defined function isn't merged into
+# the aggregate that follows it (the aggregate's expressions run on one
+# thread, the values operator on several); one that doesn't is merged,
+# as in Go.  The results are the same.
+script: |
+  echo '{a:1}{a:2}{a:1}' > f.sup
+  super compile -C -O -c "fn f(x): (x + 1) from f.sup | values {a, b:f(a)} | aggregate s:=collect(b) by a"
+  echo ===
+  super compile -C -O -c "from f.sup | values {a, b:a + 1} | aggregate s:=collect(b) by a"
+  echo ===
+  super -s -c "fn f(x): (x + 1) from f.sup | values {a, b:f(a)} | aggregate s:=collect(b) by a | sort a"
+
+outputs:
+  - name: stdout
+    data: |
+      fn 0/f(x): (
+        x+1
+      )
+      file f.sup format sup type {a:int64} project [a]
+      | values {a:a,b:0(a)}
+      | aggregate
+          s:=collect(b) by a:=a
+      | output main
+      ===
+      file f.sup format sup type {a:int64} project [a]
+      | aggregate
+          s:=collect(a+1) by a:=a
+      | output main
+      ===
+      {a:1,s:[2,2]}
+      {a:2,s:[3]}

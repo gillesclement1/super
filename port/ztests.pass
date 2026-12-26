@@ -694,6 +694,7 @@ compiler/ztests/values-subquery.yaml/6  5c32bfba
 compiler/ztests/values-subquery.yaml/7  be1d3bbc
 compiler/ztests/values-subquery.yaml/8  0bb00c8b
 compiler/ztests/values-subquery.yaml/9  95528ebb
+compiler/ztests/values-udf-before-aggregate.yaml  5028a92e
 compiler/ztests/volatile-values.yaml  7d548b99
 db/ztests/aggregate-func.yaml  008774d9
 db/ztests/aggregate-ts.yaml  15007ead

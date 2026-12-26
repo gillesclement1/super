@@ -1090,6 +1090,12 @@ fn merge_values_pair(v1: &Op, next: &Op, vol: &deadfields::Volatile) -> Option<O
     if vol.call(&v1.exprs[0]) {
         return None;
     }
+    // A values operator that calls a function the query defines stays
+    // ahead of an aggregate, whose expressions run on one thread: the
+    // values operator runs on several (a divergence from Go).
+    if matches!(next, Op::AggregateOp(_)) && vol.calls_udf(&v1.exprs[0]) {
+        return None;
+    }
     let (fields, spread) = record_elems_fields_and_spread(&re1.elems)?;
     // Merging substitutes a field's expression for each reference to it: a
     // field computed by anything more than a path or a literal and used

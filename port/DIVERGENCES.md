@@ -6798,3 +6798,21 @@ merging duplicate members.
   `merges_the_vectors_of_one_type_of_a_dynamic`,
   `keeps_the_views_of_one_vector`,
   `ztests/runtime/ztests/op/parallel/values-join-groups.yaml`.
+
+## optimizer: a values operator that calls a function stays ahead of an aggregate
+
+- What: the optimizer no longer merges a values operator into the
+  aggregate that follows it when the values operator calls a function
+  the query defines; Go substitutes its fields into the aggregate's
+  expressions.  Without a call, the two still merge.  The results are
+  the same; `super compile -C -O` shows the values operator.
+- Why: an aggregate evaluates its expressions on one thread, a values
+  operator on several: a dear function (a geodesic area per ring, say)
+  before `aggregate collect(...) by ...` ran on one thread.  (Before the
+  merge of the vectors of one type of a dynamic, just above, a values
+  operator after a join could cost more on several threads than the
+  aggregate on one: the k nearest neighbours, five times more.)
+- Where: `crates/superdb-compiler/src/optimizer/mod.rs`
+  (`merge_values_pair`), `crates/superdb-compiler/src/optimizer/deadfields.rs`
+  (`Volatile::calls_udf`).  Test:
+  `ztests/compiler/ztests/values-udf-before-aggregate.yaml`.
