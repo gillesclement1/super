@@ -6439,3 +6439,20 @@ merging duplicate members.
 - Where: `crates/superdb-runtime/src/op/unnest.rs` (`next_slice`,
   `size_slice`); Go's unnest operator.  Test:
   `a_long_vector_is_unnested_a_slice_at_a_time`.
+
+## context: a type the context has is found under the read lock
+
+- What: Go's context looks up every record, array, set, error and option
+  type under its one lock.  Rust looks for the type's typedef in the
+  table under the read lock first and takes the write lock only for a
+  type the context doesn't have yet.  The types and their IDs are the
+  same.
+- Why: queries that build records row by row in subqueries looked up
+  the same few types millions of times, and their threads waited for
+  each other on the lock: `st_linefromencodedpolyline` on 13,340
+  polylines took 16 s on one thread and 21 s on fourteen; 15 s on
+  fourteen with the read lock.
+- Where: `crates/superdb/src/context.rs` (`find_typedef`,
+  `lookup_type_record`, `lookup_wrapped`) and
+  `crates/superdb/src/typedefs.rs` (`find`); Go's `context.go`.  Test:
+  `types_found_again_are_the_same_from_every_thread`.

@@ -25,7 +25,7 @@ use crate::typevalue::{
     encode_type_value, TV_ARRAY, TV_DECIMAL, TV_ENUM, TV_ERROR, TV_MAP, TV_NAME_DEF, TV_NAME_REF,
     TV_OPTION, TV_RECORD, TV_REF, TV_SET, TV_SUPER, TV_UNION,
 };
-use crate::varint::Cursor;
+use crate::varint::{put_name, put_uvarint, Cursor};
 
 /// The error for a type value nested more than `MAX_FUSED_TYPE_DEPTH` deep.
 pub const TYPE_TOO_DEEP: &str = "type value nested too deeply";
@@ -593,9 +593,52 @@ impl Context {
             .ok_or_else(|| Error::msg(format!("no type found for type id {id}")))
     }
 
+    /// The type of the typedef whose bytes are `key`, if the table holds
+    /// it and `local` (checked under the lock, as the context may have been
+    /// reset since) holds.  Under the read lock, so threads that look up
+    /// types the context has (most lookups) don't wait for each other:
+    /// only a new type takes the write lock.  (Go always takes its lock;
+    /// see port/DIVERGENCES.md.)
+    fn find_typedef(
+        &self,
+        key: impl FnOnce(&mut Vec<u8>),
+        local: impl Fn() -> bool,
+    ) -> Option<Type> {
+        thread_local! {
+            /// The bytes of the typedef looked for, reused.
+            static KEY: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        KEY.with(|k| {
+            let mut k = k.try_borrow_mut().ok()?;
+            k.clear();
+            key(&mut k);
+            let st = self.read();
+            if !local() {
+                return None;
+            }
+            st.get(st.typedefs.find(&k)?).cloned()
+        })
+    }
+
     /// Go's `LookupTypeRecord`: the record type with `fields`.  It fails if
     /// two fields have the same name.
     pub fn lookup_type_record(&self, mut fields: Vec<Field>) -> Result<Type> {
+        for f in fields.iter_mut() {
+            if !self.is_local(&f.ty) {
+                f.ty = self.translate_type(&f.ty)?;
+            }
+        }
+        let key = |key: &mut Vec<u8>| {
+            key.push(TYPEDEF_RECORD);
+            put_uvarint(key, fields.len() as u64);
+            for f in &fields {
+                put_name(key, &f.name);
+                put_uvarint(key, u64::from(f.ty.type_id()));
+            }
+        };
+        if let Some(t) = self.find_typedef(key, || fields.iter().all(|f| self.is_local(&f.ty))) {
+            return Ok(t);
+        }
         let mut st = loop {
             for f in fields.iter_mut() {
                 if !self.is_local(&f.ty) {
@@ -647,6 +690,14 @@ impl Context {
         inner: &Type,
         make: fn(Arc<Interned<Type>>) -> Type,
     ) -> Type {
+        let local = self.must_local(inner);
+        let key = |key: &mut Vec<u8>| {
+            key.push(typedef);
+            put_uvarint(key, u64::from(local.type_id()));
+        };
+        if let Some(t) = self.find_typedef(key, || self.is_local(&local)) {
+            return t;
+        }
         let (inner, mut st) = loop {
             let inner = self.must_local(inner);
             let st = self.write();

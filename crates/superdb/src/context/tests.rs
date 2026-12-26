@@ -535,3 +535,34 @@ fn declare_check_refuses_new_names_of_its_context() {
     assert!(c.lookup_type_named("new", &Type::STRING).is_ok());
     assert_eq!(calls.get(), 1);
 }
+
+/// A type the context has is found under the read lock, from any thread,
+/// as the one first made; a record with two fields of one name fails
+/// every time (its typedef has no type).
+#[test]
+fn types_found_again_are_the_same_from_every_thread() {
+    let c = Arc::new(Context::new());
+    let rec = c.must_lookup_type_record(vec![field("a", &Type::INT64)]);
+    let arr = c.lookup_type_array(&rec);
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let c = c.clone();
+            std::thread::spawn(move || {
+                (0..1000)
+                    .map(|_| {
+                        let r = c.must_lookup_type_record(vec![field("a", &Type::INT64)]);
+                        (r.clone(), c.lookup_type_array(&r))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    for t in threads {
+        for (r, a) in t.join().unwrap() {
+            assert_eq!((r.type_id(), a.type_id()), (rec.type_id(), arr.type_id()));
+        }
+    }
+    let dup = || c.lookup_type_record(vec![field("a", &Type::INT64), field("a", &Type::INT64)]);
+    assert!(dup().is_err());
+    assert!(dup().is_err());
+}

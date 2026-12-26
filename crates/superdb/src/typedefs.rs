@@ -434,6 +434,12 @@ impl TypeDefsBuilder {
         id
     }
 
+    /// The ID of the typedef whose bytes are `key`, if it's in the table
+    /// (not for a named typedef, keyed on its name alone).
+    pub(crate) fn find(&self, key: &[u8]) -> Option<u32> {
+        self.lut.get(key).copied()
+    }
+
     /// Go's `begin`: starts a typedef with code `typedef` at the end of the
     /// bytes and returns its position for [`TypeDefsBuilder::lookup`].
     pub(crate) fn begin(&mut self, typedef: u8) -> usize {
