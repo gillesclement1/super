@@ -1645,6 +1645,7 @@ runtime/ztests/op/robot-basic.yaml/2  8290f24f
 runtime/ztests/op/shapes-expr.yaml  bf17c0fa
 runtime/ztests/op/shapes.yaml  4aec8ee2
 runtime/ztests/op/skip.yaml  c0d72bc1
+runtime/ztests/op/sort-prefix-ties.yaml  3c134ffa
 runtime/ztests/op/sort/different-order-keys.yaml  fdcc4a18
 runtime/ztests/op/sort/empty-input.yaml  d6b6f375
 runtime/ztests/op/sort/expr-len.yaml  930092f5

@@ -6743,3 +6743,18 @@ merging duplicate members.
   (`sorted_array_expr`, `compile_subquery`),
   `crates/superdb-runtime/src/op/subquery.rs` (`SortedArrays`).  Test:
   `ztests/runtime/ztests/op/subquery-sorted-arrays.yaml`.
+
+## runtime: a sort by one key of numbers sorts by the prefixes alone
+
+- What: a sort whose only key is numbers or bools (with nulls) orders
+  its rows by the prefix it holds with each row, stably, without
+  comparing the keys again when two prefixes are equal: for those
+  classes the prefix is the whole key (-0 equals 0, NaNs equal each
+  other), so equal prefixes are equal keys.  The order is the one before
+  (equal keys keep their input order).
+- Why: a library that sorts many small vectors by an integer (the edges
+  of a polygon by band) spent most of the sort comparing equal keys a
+  second time.
+- Where: `crates/superdb-runtime/src/op/sort.rs` (`sort_rows`),
+  `crates/superdb-runtime/src/expr/sortcmp.rs` (`prefix_decides`).
+  Test: `ztests/runtime/ztests/op/sort-prefix-ties.yaml`.

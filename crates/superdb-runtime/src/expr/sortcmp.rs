@@ -238,6 +238,12 @@ impl Comparator {
         })
     }
 
+    /// Whether rows whose prefixes by `prefixer` are equal are equal: a
+    /// single sort key of numbers or bools, whose prefix is the whole key.
+    pub fn prefix_decides(&self, prefixer: &Prefixer) -> bool {
+        self.exprs.len() == 1 && prefixer.class != Class::Body
+    }
+
     /// Compares rows `i` of `a` and `j` of `b`, whose prefixes by
     /// `prefixer` are equal.
     pub fn compare_prefixed(

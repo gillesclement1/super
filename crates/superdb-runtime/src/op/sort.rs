@@ -156,17 +156,22 @@ impl Sort {
                 })
                 .collect();
             const BATCH: u32 = (1 << 30) - 1;
-            rows.sort_by(|a, b| {
-                (a.1 >> 30, a.0).cmp(&(b.1 >> 30, b.0)).then_with(|| {
-                    cmp.compare_prefixed(
-                        &prefixer,
-                        &batches[(a.1 & BATCH) as usize].keys,
-                        a.2,
-                        &batches[(b.1 & BATCH) as usize].keys,
-                        b.2,
-                    )
-                })
-            });
+            if cmp.prefix_decides(&prefixer) {
+                // The prefixes are the keys: a stable sort by them alone.
+                rows.sort_by_key(|r| (r.1 >> 30, r.0));
+            } else {
+                rows.sort_by(|a, b| {
+                    (a.1 >> 30, a.0).cmp(&(b.1 >> 30, b.0)).then_with(|| {
+                        cmp.compare_prefixed(
+                            &prefixer,
+                            &batches[(a.1 & BATCH) as usize].keys,
+                            a.2,
+                            &batches[(b.1 & BATCH) as usize].keys,
+                            b.2,
+                        )
+                    })
+                });
+            }
             for (row, (_, b, slot)) in self.rows.iter_mut().zip(rows) {
                 *row = (b & BATCH, slot);
             }
