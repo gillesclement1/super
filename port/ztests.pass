@@ -1679,6 +1679,7 @@ runtime/ztests/op/sort/sort-named.yaml  58a8f6d8
 runtime/ztests/op/sort/sort-types.yaml  12d9cf33
 runtime/ztests/op/sort/union.yaml  97a93eff
 runtime/ztests/op/sort/unnest.yaml  33284d83
+runtime/ztests/op/subquery-sorted-arrays.yaml  6c4b2d88
 runtime/ztests/op/superfuse.yaml/1  3840db18
 runtime/ztests/op/superfuse.yaml/10  d7894c6e
 runtime/ztests/op/superfuse.yaml/11  8071c35a

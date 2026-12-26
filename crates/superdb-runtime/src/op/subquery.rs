@@ -150,6 +150,76 @@ impl Evaluator for Subquery {
     }
 }
 
+/// A subquery `[unnest e | sort this]` (see `sorted_array_expr` in
+/// rungen): where `e` gives arrays of float64 or of int64 with no null,
+/// each array not empty, and no float a NaN or a negative zero, each
+/// array sorted (equal values have the same bytes, so the order is the
+/// sort operator's); anything else, the subquery, row by row.  (Not in
+/// Go: an extension of this engine.)
+pub struct SortedArrays {
+    expr: crate::expr::BoxEval,
+    subquery: Subquery,
+}
+
+impl SortedArrays {
+    pub fn new(expr: crate::expr::BoxEval, subquery: Subquery) -> SortedArrays {
+        SortedArrays { expr, subquery }
+    }
+}
+
+/// The arrays of `v` each sorted, or `None` if `v` isn't arrays of
+/// float64 or int64 as [`SortedArrays`] takes them.
+fn sort_arrays(v: &Any) -> Option<Any> {
+    let Any::Array(a) = v else {
+        return None;
+    };
+    if a.offsets.windows(2).any(|w| w[1] <= w[0]) {
+        return None;
+    }
+    let base = *a.offsets.first()? as usize;
+    let last = *a.offsets.last()? as usize;
+    let seg = |w: &[u32]| (w[0] as usize - base, w[1] as usize - base);
+    let values: Any = match &a.values {
+        Any::Float(f) if f.typ == superdb::Type::FLOAT64 => {
+            let x = f.values.get(base..last)?;
+            if x.iter()
+                .any(|v| v.is_nan() || (*v == 0.0 && v.is_sign_negative()))
+            {
+                return None;
+            }
+            let mut out = x.to_vec();
+            for w in a.offsets.windows(2) {
+                let (s, e) = seg(w);
+                out[s..e].sort_unstable_by(|p, q| p.partial_cmp(q).expect("no NaN"));
+            }
+            superdb_vector::Float::new(f.typ.clone(), out).into()
+        }
+        Any::Int(i) if i.typ == superdb::Type::INT64 => {
+            let mut out = i.values.get(base..last)?.to_vec();
+            for w in a.offsets.windows(2) {
+                let (s, e) = seg(w);
+                out[s..e].sort_unstable();
+            }
+            superdb_vector::Int::new(i.typ.clone(), out).into()
+        }
+        _ => return None,
+    };
+    let offsets = a.offsets.iter().map(|o| *o - base as u32).collect();
+    Some(superdb_vector::Array::new(a.typ.clone(), offsets, values).into())
+}
+
+impl Evaluator for SortedArrays {
+    fn eval(&mut self, this: &Any) -> Any {
+        let v = self.expr.eval(this);
+        if v.len() == this.len()
+            && let Some(out) = sort_arrays(&v)
+        {
+            return out;
+        }
+        self.subquery.eval(this)
+    }
+}
+
 impl Puller for SubqueryInput {
     fn pull(&mut self, done: bool) -> Result<Option<Any>> {
         if done {

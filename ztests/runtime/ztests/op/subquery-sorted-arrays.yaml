@@ -1,0 +1,33 @@
+# The subquery [unnest e | sort this] sorts each array of float64 or int64
+# as a vector; anything else (a NaN, a negative zero, a null, an empty
+# array, a union) runs the subquery row by row: the same values either way.
+# A script test: the vector sort is not in Go.
+script: |
+  super -s -I sort.spq
+  super -s -I sort2.spq
+
+inputs:
+  - name: sort.spq
+    data: |
+      values [3.0, 1.0, 2.0], [5, -1, 3], [2.0, -0.0, 0.0], [1.0, NaN, 0.5], [], null, [2, null, 1], [1, 2.5], ["b", "a"]
+      | values [unnest this | sort this]
+  - name: sort2.spq
+    data: |
+      values {a:[3.0, 1.0, 2.0]}, {a:[4.0]}, {a:[9.0, -2.5, 7.0, 7.0]}
+      | values [unnest a | sort this]
+
+outputs:
+  - name: stdout
+    data: |
+      [1.,2.,3.]
+      [-1,3,5]
+      [-0.,0.,2.]
+      [0.5,1.,NaN]
+      []
+      []
+      [1,2,null]
+      [1,2.5]
+      ["a","b"]
+      [1.,2.,3.]
+      [4.]
+      [-2.5,7.,7.,9.]

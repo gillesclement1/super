@@ -6727,3 +6727,19 @@ merging duplicate members.
 - Where: `crates/superdb-runtime/src/expr/fused.rs` (`run_all`,
   `demand`, `Ctx`, `weights`).  Test: `fused.rs`
   (`branches_on_their_own_elements`).
+
+## runtime: `[unnest e | sort this]` sorts each array as a vector
+
+- What: the subquery `[unnest e | sort this]` (unnest, sort by `this`
+  ascending, collect) evaluates `e` over the rows; where it gives arrays
+  of float64 or of int64 with no null, none empty, and no NaN or
+  negative zero, each array is sorted in place of the subquery (equal
+  values have the same bytes, so the result is the sort operator's).
+  Anything else runs the subquery row by row, as Go does.
+- Why: a library sums the values of an array in a fixed order (sorted,
+  then pairwise) once per ring or per row; the subquery ran its body
+  once per row.
+- Where: `crates/superdb-runtime/src/rungen/mod.rs`
+  (`sorted_array_expr`, `compile_subquery`),
+  `crates/superdb-runtime/src/op/subquery.rs` (`SortedArrays`).  Test:
+  `ztests/runtime/ztests/op/subquery-sorted-arrays.yaml`.

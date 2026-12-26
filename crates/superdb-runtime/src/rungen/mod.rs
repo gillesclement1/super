@@ -1049,8 +1049,16 @@ impl Builder {
         let (mut subquery, input) = Subquery::new(&self.rctx, query.sql);
         self.nested += 1;
         let exits = self.compile_seq(&query.body, vec![Box::new(input)]);
+        // `[unnest e | sort this]`: each array sorted, as a vector, where it
+        // can be (see crate::op::subquery::SortedArrays).
+        let sorted = sorted_array_expr(&query.body).map(|e| self.compile_expr(e));
         self.nested -= 1;
         subquery.set_body(self.combine(exits?));
+        if let Some(e) = sorted {
+            return Ok(Box::new(crate::op::subquery::SortedArrays::new(
+                e?, subquery,
+            )));
+        }
         Ok(Box::new(subquery))
     }
 
@@ -1356,6 +1364,63 @@ pub(super) fn has_state(text: &str) -> bool {
         "DebugOp {",
     ];
     STATEFUL.iter().any(|p| text.contains(p))
+}
+
+/// The array `e` of a subquery `[unnest e | sort this]` (the body the
+/// compiler makes of it: unnest, sort by `this` ascending with nulls last,
+/// collect, the collected values), or `None` for any other body.
+fn sorted_array_expr(body: &dag::Seq) -> Option<&dag::Expr> {
+    let [
+        dag::Op::UnnestOp(u),
+        dag::Op::SortOp(s),
+        dag::Op::AggregateOp(a),
+        dag::Op::ValuesOp(v),
+    ] = body.as_slice()
+    else {
+        return None;
+    };
+    let is_this = |e: &Option<dag::Expr>, path: &[&str]| -> bool {
+        matches!(e, Some(dag::Expr::ThisExpr(t))
+            if t.chain.len() == path.len()
+                && t.chain.iter().zip(path).all(|(c, p)| c.id == *p && !c.noneish && !c.nullish))
+    };
+    let [k] = s.exprs.as_slice() else {
+        return None;
+    };
+    if !u.field.is_empty()
+        || s.reverse
+        || !is_this(&k.key, &[])
+        || k.order != dag::order::Which::Asc
+        || k.nulls != dag::order::Nulls::Last
+        || a.limit != 0
+        || !a.keys.is_empty()
+        || a.partials_in
+        || a.partials_out
+    {
+        return None;
+    }
+    let [agg] = a.aggs.as_slice() else {
+        return None;
+    };
+    let Some(dag::Expr::AggExpr(ae)) = &agg.rhs else {
+        return None;
+    };
+    if ae.name != "collect"
+        || ae.distinct
+        || !ae.params.is_empty()
+        || ae.filter.is_some()
+        || !is_this(&ae.expr, &[])
+        || !is_this(&agg.lhs, &["collect"])
+    {
+        return None;
+    }
+    let [ve] = v.exprs.as_slice() else {
+        return None;
+    };
+    if !is_this(&Some(ve.clone()), &["collect"]) {
+        return None;
+    }
+    u.expr.as_ref()
 }
 
 #[cfg(test)]
