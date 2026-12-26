@@ -31,7 +31,26 @@ pub struct Unnest {
     parent: BoxPuller,
     expr: BoxEval,
     field: String,
+    /// A vector of the parent's not wholly unnested, and its first row
+    /// not yet unnested.
+    rest: Option<(Any, u32)>,
+    /// The most rows of a vector unnested at once (see [`UNNEST_OUT`]).
+    slice: u32,
 }
+
+/// About how many values the operator gives at once.  A vector of the
+/// parent whose rows unnest to many more is unnested a slice of rows at a
+/// time, the slices sized by how many values the last one gave, so the
+/// output, which can be many times longer than its input, is made a piece
+/// at a time.  (Go unnests a vector whole: see port/DIVERGENCES.md.)
+const UNNEST_OUT: u32 = 1 << 16;
+
+/// The rows of the first slice (see [`UNNEST_OUT`]), doubled while their
+/// values are few, up to [`UNNEST_ROWS`].
+const UNNEST_FIRST: u32 = 1 << 12;
+
+/// The most rows of a slice.
+const UNNEST_ROWS: u32 = 1 << 20;
 
 /// The unnested values of a vector and, for each slot of the vector, the
 /// range of the unnested values that came from it (Go's pair of
@@ -99,6 +118,8 @@ impl Unnest {
             parent,
             expr,
             field: field.to_string(),
+            rest: None,
+            slice: UNNEST_FIRST,
         }
     }
 
@@ -374,12 +395,48 @@ impl Unnest {
     }
 }
 
+impl Unnest {
+    /// The next rows of `vec` from row `from` on to unnest, at most
+    /// `self.slice` of them; the rows after them are kept for later.
+    fn next_slice(&mut self, (vec, from): (Any, u32)) -> Any {
+        let n = vec.len();
+        if from == 0 && n <= self.slice {
+            return vec;
+        }
+        let to = n.min(from.saturating_add(self.slice));
+        let slice = pick(&vec, &(from..to).collect::<Vec<u32>>());
+        if to < n {
+            self.rest = Some((vec, to));
+        }
+        slice
+    }
+
+    /// Sizes the next slice from the last, of `rows` rows that gave `out`
+    /// values, for about [`UNNEST_OUT`] values.
+    fn size_slice(&mut self, rows: u32, out: u32) {
+        if out > 2 * UNNEST_OUT && rows > 1 {
+            let r = (u64::from(rows) * u64::from(UNNEST_OUT) / u64::from(out)).max(1);
+            self.slice = r as u32;
+        } else if out < UNNEST_OUT / 2 && rows >= self.slice {
+            self.slice = self.slice.saturating_mul(2).min(UNNEST_ROWS);
+        }
+    }
+}
+
 impl Puller for Unnest {
     fn pull(&mut self, done: bool) -> Result<Option<Any>> {
+        if done {
+            self.rest = None;
+        }
         loop {
-            let Some(vec) = self.parent.pull(done)? else {
-                return Ok(None);
+            let vec = match self.rest.take() {
+                Some(r) => r,
+                None => match self.parent.pull(done)? {
+                    Some(vec) => (vec, 0),
+                    None => return Ok(None),
+                },
             };
+            let vec = self.next_slice(vec);
             // Deeply deunion but don't defuse: a super value is defused
             // only as needed by flatten so the elements of a fused array
             // stay fused.
@@ -388,6 +445,7 @@ impl Puller for Unnest {
             // an array of type [int64|none]), which is dropped as for the
             // values operator.
             let flat = self.flatten(&vec, !self.field.is_empty());
+            self.size_slice(vec.len(), flat.vals.as_ref().map_or(0, |v| v.len()));
             if let Some(vec) = flat.vals.and_then(drop_plain_nones) {
                 return Ok(Some(vec));
             }
@@ -421,4 +479,42 @@ fn rip_unions(vec: &Any) -> Any {
         vec![vec.clone()],
     )
     .expect("the function drops nothing")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::op::testing::{Streams, int_values, ints, rctx};
+
+    /// Each row k of its input as the array [21k, 21k+1, ..., 21k+20].
+    struct Expand {
+        typ: Type,
+    }
+
+    impl Evaluator for Expand {
+        fn eval(&mut self, this: &Any) -> Any {
+            let rows = int_values(this);
+            let vals: Vec<i64> = rows
+                .iter()
+                .flat_map(|&k| (0..21).map(move |j| 21 * k + j))
+                .collect();
+            let offsets = (0..=rows.len() as u32).map(|i| 21 * i).collect();
+            superdb_vector::Array::new(self.typ.clone(), offsets, ints(&vals)).into()
+        }
+    }
+
+    #[test]
+    fn a_long_vector_is_unnested_a_slice_at_a_time() {
+        let rctx = rctx();
+        let typ = rctx.sctx.lookup_type_array(&Type::INT64);
+        let n = 100_000i64;
+        let parent = Streams::boxed(vec![vec![ints(&(0..n).collect::<Vec<_>>()), ints(&[n])]]);
+        let mut u = Unnest::new(&rctx, parent, Box::new(Expand { typ }), "");
+        let mut out = Vec::new();
+        while let Some(vec) = u.pull(false).unwrap() {
+            assert!(vec.len() <= 2 * UNNEST_OUT, "{} values at once", vec.len());
+            out.extend(int_values(&vec));
+        }
+        assert_eq!(out, (0..21 * (n + 1)).collect::<Vec<_>>());
+    }
 }

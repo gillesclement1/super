@@ -6422,3 +6422,20 @@ merging duplicate members.
   `seq_after`); Go's `compiler/semantic/op.go` (its scope op).  Test:
   `ztests/compiler/ztests/scope-join-subquery.yaml`.  Not yet fixed in
   Go.
+
+## runtime: unnest gives its values a slice of rows at a time
+
+- What: Go unnests each vector of its input whole, so a vector whose
+  rows unnest to many values each gives them all in one vector (a row of
+  21 levels of a grid, over 1.26 million rows: 26.5 million values at
+  once, 540 MB).  Rust unnests a long vector a slice of rows at a time:
+  4,096 rows first, then as many as gave about 65,536 values last (up to
+  a million rows), so its vectors hold about 65,536 to 131,072 values.
+  The values and their order are the same.
+- Why: the size of a vector that came out of a join depended on which of
+  the join's sides ended first, so the memory of `geo_relate` went from
+  1.3 GB to 2.6 GB from one run to the next; with slices, 1.2 to 1.3 GB
+  every run, for the same time.
+- Where: `crates/superdb-runtime/src/op/unnest.rs` (`next_slice`,
+  `size_slice`); Go's unnest operator.  Test:
+  `a_long_vector_is_unnested_a_slice_at_a_time`.
