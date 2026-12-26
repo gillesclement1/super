@@ -94,6 +94,15 @@ fn float64_at(vec: &Any, slot: u32) -> f64 {
     }
 }
 
+/// The values of numeric `vec` as float64s: the slice of a float64
+/// vector as it is, any other read slot by slot (as [`float64_at`]).
+fn float64s(vec: &Any) -> std::borrow::Cow<'_, [f64]> {
+    match vec {
+        Any::Float(f) if f.typ == Type::FLOAT64 => std::borrow::Cow::Borrowed(&f.values),
+        _ => std::borrow::Cow::Owned((0..vec.len()).map(|i| float64_at(vec, i)).collect()),
+    }
+}
+
 /// Go's `NewFloat`, which Go allows for a named float type, as a named
 /// vector of a float vector, since a float vector here must have a
 /// float type.
@@ -230,8 +239,11 @@ impl Function for Atan2 {
                 return unsupported_values(&self.rctx, "atan2", vec);
             }
         }
-        let vals = (0..y.len())
-            .map(|i| gomath::atan2(float64_at(y, i), float64_at(x, i)))
+        let (ys, xs) = (float64s(y), float64s(x));
+        let vals = ys
+            .iter()
+            .zip(xs.iter())
+            .map(|(y, x)| gomath::atan2(*y, *x))
             .collect();
         Float::new(Type::FLOAT64, vals).into()
     }
@@ -343,8 +355,9 @@ impl Function for Log {
         }
         let mut errs = Vec::new();
         let mut floats = Vec::new();
+        let vs = float64s(arg);
         for i in 0..arg.len() {
-            let v = float64_at(arg, i);
+            let v = vs[i as usize];
             if v <= 0.0 {
                 errs.push(i);
                 continue;
@@ -402,8 +415,11 @@ impl Function for Pow {
                 return unsupported_values(&self.rctx, "pow", vec);
             }
         }
-        let vals = (0..a.len())
-            .map(|i| gomath::pow(float64_at(a, i), float64_at(b, i)))
+        let (avs, bvs) = (float64s(a), float64s(b));
+        let vals = avs
+            .iter()
+            .zip(bvs.iter())
+            .map(|(a, b)| gomath::pow(*a, *b))
             .collect();
         Float::new(Type::FLOAT64, vals).into()
     }
@@ -469,7 +485,7 @@ impl Function for Sqrt {
         if !has_number_values(vec) {
             return unsupported_values(&self.rctx, "sqrt", vec);
         }
-        let vals = (0..vec.len()).map(|i| float64_at(vec, i).sqrt()).collect();
+        let vals = float64s(vec).iter().map(|v| v.sqrt()).collect();
         Float::new(Type::FLOAT64, vals).into()
     }
 }
@@ -509,8 +525,9 @@ impl Function for UnaryMath {
         }
         let mut errs = Vec::new();
         let mut floats = Vec::with_capacity(arg.len() as usize);
+        let vs = float64s(arg);
         for i in 0..arg.len() {
-            let v = float64_at(arg, i);
+            let v = vs[i as usize];
             let f = (self.f)(v);
             if f.is_nan() && !v.is_nan() {
                 errs.push(i);
@@ -585,6 +602,35 @@ mod tests {
 
     use super::testing::*;
     use crate::expr::function;
+
+    #[test]
+    fn float64s_of_each_kind() {
+        // A float64 vector as its slice; ints, uints, a float32, a view
+        // and a constant slot by slot.
+        let r = rctx();
+        let f = vec_of(&r, &["1.5", "-2.", "0."]);
+        assert!(matches!(super::float64s(&f), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(&*super::float64s(&f), &[1.5, -2.0, 0.0]);
+        let i = vec_of(&r, &["1", "-2"]);
+        assert_eq!(&*super::float64s(&i), &[1.0, -2.0]);
+        let u = vec_of(&r, &["3::uint8"]);
+        assert_eq!(&*super::float64s(&u), &[3.0]);
+        let h = vec_of(&r, &["0.5::float32"]);
+        assert_eq!(&*super::float64s(&h), &[0.5]);
+        let view: Any = View::new(f.clone(), vec![2, 0]).into();
+        assert_eq!(&*super::float64s(&view), &[0.0, 1.5]);
+        let c = const_of(&r, "2.5", 2);
+        assert_eq!(&*super::float64s(&c), &[2.5, 2.5]);
+        let view3: Any = View::new(f.clone(), vec![2, 0, 1]).into();
+        assert_eq!(
+            call(&r, "atan2", vec![f.clone(), view3]),
+            [
+                "1.5707963267948966",
+                "-0.9272952180016122",
+                "3.141592653589793"
+            ]
+        );
+    }
 
     #[test]
     fn abs() {

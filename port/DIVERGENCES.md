@@ -6659,3 +6659,17 @@ merging duplicate members.
   `crates/superdb-runtime/src/expr/fused.rs` (`Fused::new_record`,
   `eval_record`).  Tests: `fused.rs` (`a_record_of_fixed_fields`),
   `ztests/runtime/ztests/expr/function/map-fused-record.yaml`.
+
+## runtime: math functions read a vector of float64 as a slice
+
+- What: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`,
+  `sqrt`, `atan2` and `pow` read a float64 vector's values as one slice
+  instead of slot by slot through the vector's kind; any other numeric
+  vector is read slot by slot as before.  Results are the same.
+- Why: reading each value through its vector's kind took more time
+  than the function: in `st_dwithin` over 10,000 point × polygon pairs,
+  about a quarter of the time (profile).  With patches 39 to 41,
+  `st_dwithin` on them went from 0.87 s to 0.71 s on 2 threads and from
+  0.55 s to 0.46 s on 14.
+- Where: `crates/superdb-runtime/src/expr/function/math.rs`
+  (`float64s`).  Test: `math.rs` (`float64s_of_each_kind`).
