@@ -6710,3 +6710,20 @@ merging duplicate members.
 - Where: `crates/superdb-runtime/src/rungen/fuse.rs` (`value`, `cond`,
   `fold`, `lookup`, `push`).  Test:
   `ztests/runtime/ztests/expr/function/map-fused-recursion.yaml`.
+
+## runtime: a fused conditional computes each branch on its own elements
+
+- What: the fused program computes an operation when a result needs it.
+  A conditional whose condition is the same over a chunk computes that
+  branch only; otherwise, if its branches are dear (more than 64
+  operations, a math function counting ten), each branch runs in a
+  context of the elements that take it (shared by the conditionals of
+  the same condition, as the fields of a record) and the values are put
+  back in place; cheap branches are computed on all the elements, as
+  before.  An operation of a branch not taken (an integer division by
+  zero, say) no longer gives the chunk back to the usual evaluation.
+- Why: the steps of a bounded recursion after an element's fixed point
+  were computed on every element of the chunk.
+- Where: `crates/superdb-runtime/src/expr/fused.rs` (`run_all`,
+  `demand`, `Ctx`, `weights`).  Test: `fused.rs`
+  (`branches_on_their_own_elements`).

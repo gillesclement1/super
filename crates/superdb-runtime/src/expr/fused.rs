@@ -152,10 +152,13 @@ pub struct Fused {
     /// For a record result: its fields' names and operations.
     fields: Option<Vec<(String, usize)>>,
     rctx: Option<std::sync::Arc<crate::context::Context>>,
+    /// The cost of each operation with its inputs (see [`weights`]).
+    weights: Vec<u32>,
 }
 
 impl Fused {
     pub fn new(leaves: Vec<BoxEval>, ops: Vec<Op>) -> Fused {
+        let weights = weights(&ops);
         Fused {
             leaves,
             ops,
@@ -163,6 +166,7 @@ impl Fused {
             parts: None,
             fields: None,
             rctx: None,
+            weights,
         }
     }
 
@@ -174,6 +178,7 @@ impl Fused {
         spreads: Vec<BoxEval>,
         parts: Vec<Part>,
     ) -> Fused {
+        let weights = weights(&ops);
         Fused {
             leaves,
             ops,
@@ -181,6 +186,7 @@ impl Fused {
             parts: Some(parts),
             fields: None,
             rctx: Some(rctx.clone()),
+            weights,
         }
     }
 
@@ -191,6 +197,7 @@ impl Fused {
         ops: Vec<Op>,
         fields: Vec<(String, usize)>,
     ) -> Fused {
+        let weights = weights(&ops);
         Fused {
             leaves,
             ops,
@@ -198,6 +205,7 @@ impl Fused {
             parts: None,
             fields: Some(fields),
             rctx: Some(rctx.clone()),
+            weights,
         }
     }
 
@@ -279,7 +287,7 @@ impl Fused {
         let mut start = 0;
         while start < n {
             let end = (start + CHUNK).min(n);
-            let mut chunk = self.run_all(inputs, types, start, end)?;
+            let mut chunk = self.run_all(inputs, types, start, end, &wanted)?;
             for (k, i) in wanted.iter().enumerate() {
                 let c = std::mem::replace(&mut chunk[*i], Col::B(Vec::new()));
                 match (&mut cols[k], c) {
@@ -399,7 +407,8 @@ impl Fused {
         let mut start = 0;
         while start < n {
             let end = (start + CHUNK).min(n);
-            let mut chunk = self.run_all(inputs, types, start, end)?;
+            let roots: Vec<usize> = fields.iter().map(|(_, i)| *i).collect();
+            let mut chunk = self.run_all(inputs, types, start, end, &roots)?;
             for (k, (_, i)) in fields.iter().enumerate() {
                 // A field may repeat an operation: its values are copied.
                 let c = match &chunk[*i] {
@@ -519,21 +528,184 @@ impl Fused {
     /// The program over the elements `start..end`: the last operation's
     /// values.
     fn run(&self, inputs: &[Input], types: &[Ty], start: usize, end: usize) -> Option<Col> {
-        self.run_all(inputs, types, start, end)?.pop()
+        let last = self.ops.len().checked_sub(1)?;
+        self.run_all(inputs, types, start, end, &[last])?.pop()
     }
 
-    /// The program over the elements `start..end`: every operation's
-    /// values.
+    /// The program over the elements `start..end`: the values of the
+    /// operations `roots` need (the others are left empty).  An operation
+    /// is computed when needed, and a conditional computes each branch on
+    /// its own elements only: on all of them when the condition is the same
+    /// over the chunk, else each branch in a context of the elements that
+    /// take it (shared by the conditionals of the same condition: the
+    /// fields of a record, say), its values put back in place.  So the
+    /// further steps of a bounded recursion run only on the elements still
+    /// moving; the values are the same.
     fn run_all(
         &self,
         inputs: &[Input],
         types: &[Ty],
         start: usize,
         end: usize,
+        roots: &[usize],
     ) -> Option<Vec<Col>> {
+        let mut ctx = Ctx::new(self.ops.len(), Lanes::Range(start, end));
+        for r in roots {
+            self.demand(inputs, types, &[], &mut ctx, *r)?;
+        }
+        Some(
+            ctx.cols
+                .into_iter()
+                .map(|c| c.unwrap_or(Col::B(Vec::new())))
+                .collect(),
+        )
+    }
+
+    /// Computes operation `root` in the context `ctx`, whose ancestors
+    /// are `chain` (each one's values and the elements of the next one
+    /// among its own).
+    fn demand(
+        &self,
+        inputs: &[Input],
+        types: &[Ty],
+        chain: &[(&[Option<Col>], &[u32])],
+        ctx: &mut Ctx,
+        root: usize,
+    ) -> Option<()> {
+        let mut stack: Vec<usize> = vec![root];
+        let mut deps: Vec<usize> = Vec::new();
+        while let Some(&k) = stack.last() {
+            if ctx.cols[k].is_some() {
+                stack.pop();
+                continue;
+            }
+            // Computed by an ancestor: its values on these elements.
+            if let Some(j) = chain.iter().rposition(|(cols, _)| cols[k].is_some()) {
+                let mut col = chain[j].0[k].as_ref()?.clone();
+                for (_, sel) in &chain[j..] {
+                    col = gather_col(&col, sel);
+                }
+                ctx.cols[k] = Some(col);
+                stack.pop();
+                continue;
+            }
+            let n = ctx.lanes.len();
+            match &self.ops[k] {
+                Op::Leaf(i) => {
+                    let col = match (&inputs[*i], &ctx.lanes) {
+                        (Input::I(v), Lanes::Range(a, b)) => Col::I(v[*a..*b].to_vec()),
+                        (Input::F(v), Lanes::Range(a, b)) => Col::F(v[*a..*b].to_vec()),
+                        (Input::B(v), Lanes::Range(a, b)) => Col::B(v[*a..*b].to_vec()),
+                        (Input::I(v), Lanes::Some(l)) => {
+                            Col::I(l.iter().map(|l| v[*l as usize]).collect())
+                        }
+                        (Input::F(v), Lanes::Some(l)) => {
+                            Col::F(l.iter().map(|l| v[*l as usize]).collect())
+                        }
+                        (Input::B(v), Lanes::Some(l)) => {
+                            Col::B(l.iter().map(|l| v[*l as usize]).collect())
+                        }
+                    };
+                    ctx.cols[k] = Some(col);
+                    stack.pop();
+                    continue;
+                }
+                Op::Cond(c, a, b) => {
+                    let Some(cv) = &ctx.cols[*c] else {
+                        stack.push(*c);
+                        continue;
+                    };
+                    let Col::B(v) = cv else {
+                        return None;
+                    };
+                    let all = v.iter().all(|x| *x);
+                    let none = !v.iter().any(|x| *x);
+                    if all || none {
+                        let x = if all { *a } else { *b };
+                        match &ctx.cols[x] {
+                            Some(col) => {
+                                ctx.cols[k] = Some(col.clone());
+                                stack.pop();
+                            }
+                            None => stack.push(x),
+                        }
+                        continue;
+                    }
+                    // Two cheap branches are computed on all the elements.
+                    if self.weights[*a].saturating_add(self.weights[*b]) < CHEAP {
+                        let (ca, cb) = (ctx.cols[*a].is_none(), ctx.cols[*b].is_none());
+                        if ca || cb {
+                            if cb {
+                                stack.push(*b);
+                            }
+                            if ca {
+                                stack.push(*a);
+                            }
+                            continue;
+                        }
+                        let col = self.step(k, inputs, types, 0, n, &ctx.cols)?;
+                        ctx.cols[k] = Some(col);
+                        stack.pop();
+                        continue;
+                    }
+                    // Each branch on the elements that take it.
+                    let v = v.clone();
+                    let mut parts = Vec::with_capacity(2);
+                    for (branch, x) in [(true, *a), (false, *b)] {
+                        let Ctx {
+                            cols, lanes, subs, ..
+                        } = &mut *ctx;
+                        let (sel, sub) = subs.entry((*c, branch)).or_insert_with(|| {
+                            let sel: Vec<u32> =
+                                (0..n as u32).filter(|i| v[*i as usize] == branch).collect();
+                            let sl = sel.iter().map(|i| lanes.at(*i)).collect();
+                            (sel, Ctx::new(self.ops.len(), Lanes::Some(sl)))
+                        });
+                        let mut inner: Vec<(&[Option<Col>], &[u32])> = chain.to_vec();
+                        // The chain's last selection leads to this context.
+                        inner.push((&cols[..], &sel[..]));
+                        self.demand(inputs, types, &inner, sub, x)?;
+                        parts.push(sub.cols[x].as_ref()?.clone());
+                    }
+                    ctx.cols[k] = Some(scatter2(&v, &parts[0], &parts[1])?);
+                    stack.pop();
+                    continue;
+                }
+                op => {
+                    deps.clear();
+                    op_inputs(op, &mut deps);
+                }
+            }
+            let before = stack.len();
+            for d in deps.iter().rev() {
+                if ctx.cols[*d].is_none() {
+                    stack.push(*d);
+                }
+            }
+            if stack.len() > before {
+                continue;
+            }
+            stack.pop();
+            let col = self.step(k, inputs, types, 0, n, &ctx.cols)?;
+            ctx.cols[k] = Some(col);
+        }
+        Some(())
+    }
+
+    /// Operation `k` over the elements `start..end`, its inputs in `cols`.
+    fn step(
+        &self,
+        k: usize,
+        inputs: &[Input],
+        types: &[Ty],
+        start: usize,
+        end: usize,
+        cols: &[Option<Col>],
+    ) -> Option<Col> {
         let m = end - start;
-        let mut cols: Vec<Col> = Vec::with_capacity(self.ops.len());
-        for (k, op) in self.ops.iter().enumerate() {
+        let cols = Inputs(cols);
+        let op = &self.ops[k];
+        {
             let col = match op {
                 Op::Leaf(i) => match &inputs[*i] {
                     Input::I(v) => Col::I(v[start..end].to_vec()),
@@ -710,9 +882,159 @@ impl Fused {
                 (&col, types[k]),
                 (Col::I(_), Ty::I) | (Col::F(_), Ty::F) | (Col::B(_), Ty::B)
             ));
-            cols.push(col);
+            Some(col)
         }
-        Some(cols)
+    }
+}
+
+/// Below this cost, the two branches of a conditional are computed on
+/// all the elements rather than each on its own (see [`weights`]).
+const CHEAP: u32 = 64;
+
+/// The cost of each operation with its inputs, as a tree (a value read
+/// twice counts twice), at most 1 << 20: one for an operation, ten for a
+/// function of the math library.
+fn weights(ops: &[Op]) -> Vec<u32> {
+    let mut w: Vec<u32> = Vec::with_capacity(ops.len());
+    let mut deps = Vec::new();
+    for op in ops {
+        deps.clear();
+        op_inputs(op, &mut deps);
+        let own = match op {
+            Op::Math(..) | Op::Atan2(..) | Op::Pow(..) => 10,
+            _ => 1,
+        };
+        let total = deps
+            .iter()
+            .fold(own, |acc: u32, d| acc.saturating_add(w[*d]));
+        w.push(total.min(1 << 20));
+    }
+    w
+}
+
+/// A context of the program: the elements it runs on (by their place
+/// in the leaves), the values computed on them, and the contexts of the
+/// branches of its conditionals, by condition and branch (with the
+/// places of their elements among these).
+struct Ctx {
+    lanes: Lanes,
+    cols: Vec<Option<Col>>,
+    subs: std::collections::HashMap<(usize, bool), (Vec<u32>, Ctx)>,
+}
+
+impl Ctx {
+    fn new(nops: usize, lanes: Lanes) -> Ctx {
+        let mut cols = Vec::with_capacity(nops);
+        cols.resize_with(nops, || None);
+        Ctx {
+            lanes,
+            cols,
+            subs: std::collections::HashMap::new(),
+        }
+    }
+}
+
+/// The elements of a context, by their place in the leaves: those of a
+/// chunk, or some of them.
+enum Lanes {
+    Range(usize, usize),
+    Some(Vec<u32>),
+}
+
+impl Lanes {
+    fn len(&self) -> usize {
+        match self {
+            Lanes::Range(a, b) => b - a,
+            Lanes::Some(l) => l.len(),
+        }
+    }
+
+    /// The place in the leaves of the `i`th element.
+    fn at(&self, i: u32) -> u32 {
+        match self {
+            Lanes::Range(a, _) => *a as u32 + i,
+            Lanes::Some(l) => l[i as usize],
+        }
+    }
+}
+
+/// The values of `c` at the places `sel`.
+fn gather_col(c: &Col, sel: &[u32]) -> Col {
+    match c {
+        Col::I(v) => Col::I(sel.iter().map(|i| v[*i as usize]).collect()),
+        Col::F(v) => Col::F(sel.iter().map(|i| v[*i as usize]).collect()),
+        Col::B(v) => Col::B(sel.iter().map(|i| v[*i as usize]).collect()),
+    }
+}
+
+/// The values of `t` where `c` is true and of `f` where it is false, each
+/// in order.
+fn scatter2(c: &[bool], t: &Col, f: &Col) -> Option<Col> {
+    fn go<T: Copy>(c: &[bool], t: &[T], f: &[T]) -> Option<Vec<T>> {
+        let (mut i, mut j) = (0, 0);
+        let mut out = Vec::with_capacity(c.len());
+        for x in c {
+            if *x {
+                out.push(*t.get(i)?);
+                i += 1;
+            } else {
+                out.push(*f.get(j)?);
+                j += 1;
+            }
+        }
+        Some(out)
+    }
+    Some(match (t, f) {
+        (Col::I(t), Col::I(f)) => Col::I(go(c, t, f)?),
+        (Col::F(t), Col::F(f)) => Col::F(go(c, t, f)?),
+        (Col::B(t), Col::B(f)) => Col::B(go(c, t, f)?),
+        _ => return None,
+    })
+}
+
+/// The values computed so far, indexed as the operations: an input of
+/// an operation is always computed before it.
+struct Inputs<'a>(&'a [Option<Col>]);
+
+impl std::ops::Index<usize> for Inputs<'_> {
+    type Output = Col;
+    fn index(&self, i: usize) -> &Col {
+        self.0[i]
+            .as_ref()
+            .expect("an input is computed before its operation")
+    }
+}
+
+impl Clone for Col {
+    fn clone(&self) -> Col {
+        match self {
+            Col::I(v) => Col::I(v.clone()),
+            Col::F(v) => Col::F(v.clone()),
+            Col::B(v) => Col::B(v.clone()),
+        }
+    }
+}
+
+/// The operations whose values `op` reads.
+fn op_inputs(op: &Op, out: &mut Vec<usize>) {
+    match op {
+        Op::Leaf(_) | Op::Int(_) | Op::Float(_) | Op::Bool(_) => {}
+        Op::Arith(_, a, b) | Op::Cmp(_, a, b) | Op::And(a, b) | Op::Or(a, b) => {
+            out.extend([*a, *b])
+        }
+        Op::Atan2(a, b) | Op::Pow(a, b) => out.extend([*a, *b]),
+        Op::Not(a)
+        | Op::Neg(a)
+        | Op::Round(a)
+        | Op::Abs(a)
+        | Op::Sqrt(a)
+        | Op::ToFloat(a)
+        | Op::ToInt(a)
+        | Op::Math(_, a)
+        | Op::Floor(a)
+        | Op::Ceil(a) => out.push(*a),
+        Op::Cond(c, a, b) => out.extend([*c, *a, *b]),
+        Op::Least(args) | Op::Greatest(args) => out.extend(args.iter().copied()),
     }
 }
 
@@ -950,6 +1272,68 @@ mod tests {
             panic!("ints");
         };
         assert_eq!(v, [4, 4, 4]);
+    }
+
+    #[test]
+    fn branches_on_their_own_elements() {
+        // x > 2 ? (x < 5 ? sqrt(x) + sin(x) ... : x * 10) : -x, with
+        // branches dear enough to run each on its elements, a division by
+        // zero (an int, which gives up) only where its branch isn't taken.
+        let mut ops = vec![
+            Op::Leaf(0),                   // 0 x
+            Op::Float(2.0),                // 1
+            Op::Cmp(CmpOp::Gt, 0, 1),      // 2 x > 2
+            Op::Float(5.0),                // 3
+            Op::Cmp(CmpOp::Lt, 0, 3),      // 4 x < 5
+            Op::Sqrt(0),                   // 5
+            Op::Math(MathFn::Sin, 0),      // 6
+            Op::Arith(ArithOp::Add, 5, 6), // 7
+        ];
+        // more math, so the branch is dear
+        for _ in 0..8 {
+            let last = ops.len() - 1;
+            ops.push(Op::Math(MathFn::Cos, last));
+        }
+        let dear = ops.len() - 1;
+        ops.extend([
+            Op::Float(10.0),                             // dear + 1
+            Op::Arith(ArithOp::Mul, 0, dear + 1),        // dear + 2
+            Op::Cond(4, dear, dear + 2),                 // dear + 3
+            Op::ToInt(0),                                // dear + 4
+            Op::Int(0),                                  // dear + 5
+            Op::Arith(ArithOp::Div, dear + 4, dear + 5), // dear + 6: x / 0
+            Op::ToFloat(dear + 6),                       // dear + 7
+            Op::Neg(0),                                  // dear + 8
+            Op::Cmp(CmpOp::Lt, 0, 1),                    // dear + 9: x < 2
+            Op::Cond(dear + 9, dear + 8, dear + 7),      // dear + 10: never x / 0 here
+            Op::Cond(2, dear + 3, dear + 10),            // dear + 11
+        ]);
+        let x = [1.0, 3.0, 7.0, 0.5, 4.0, 9.0];
+        let f = Fused::new(Vec::new(), ops);
+        let inputs = [Input::F(x.to_vec())];
+        let types = f.types(&inputs).unwrap();
+        let Some(Col::F(v)) = f.run(&inputs, &types, 0, x.len()) else {
+            panic!("floats");
+        };
+        let want: Vec<f64> = x
+            .iter()
+            .map(|x| {
+                if *x > 2.0 {
+                    if *x < 5.0 {
+                        let mut y = x.sqrt() + super::super::function::math::gomath::sin(*x);
+                        for _ in 0..8 {
+                            y = super::super::function::math::gomath::cos(y);
+                        }
+                        y
+                    } else {
+                        x * 10.0
+                    }
+                } else {
+                    -x
+                }
+            })
+            .collect();
+        assert_eq!(v, want);
     }
 
     /// A leaf or spread that gives a vector fixed in advance.
