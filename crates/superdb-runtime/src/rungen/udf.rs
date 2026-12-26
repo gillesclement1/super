@@ -137,6 +137,7 @@ impl Builder {
         let open = self.udf_depths.get(tag).copied();
         let depth = open.unwrap_or(0) + 1;
         if open.is_some() {
+            self.recurses = true;
             let mut b = self.fork();
             b.udf_depths.insert(tag.to_string(), depth);
             // Copies of the body compiled with the same open calls are
@@ -155,12 +156,18 @@ impl Builder {
         }
         self.udf_depths.insert(tag.to_string(), depth);
         let binds = std::mem::take(&mut self.binds_names);
+        let recurses = std::mem::take(&mut self.recurses);
         let body = self.compile_expr_opt(&f.expr);
         let body_binds = self.binds_names;
+        let body_recurses = self.recurses;
         self.binds_names |= binds;
+        self.recurses |= recurses;
         self.udf_depths.remove(tag);
         let mut udf = Udf::new(&self.rctx, &f.name, &f.params, depth, body?);
         udf.set_tag(tag);
+        if body_recurses {
+            udf.set_recursive();
+        }
         // More copies of the body, compiled as this one, for evaluating it
         // on the values of a vector on several threads (see
         // `Udf::set_spread`), when nothing in the query has state.
@@ -197,6 +204,7 @@ impl Builder {
             progress: self.progress.clone(),
             nested: self.nested,
             binds_names: false,
+            recurses: false,
         }
     }
 

@@ -6758,3 +6758,18 @@ merging duplicate members.
 - Where: `crates/superdb-runtime/src/op/sort.rs` (`sort_rows`),
   `crates/superdb-runtime/src/expr/sortcmp.rs` (`prefix_decides`).
   Test: `ztests/runtime/ztests/op/sort-prefix-ties.yaml`.
+
+## runtime: a recursive function is evaluated once per distinct integer
+
+- What: a user-defined function of one argument whose body makes a
+  recursive call (itself or in a function it calls), called on a vector
+  of integers whose values repeat (at least half the slots saved), is
+  evaluated on each distinct integer once, found by hashing, and the
+  results picked for the slots, as for the views and dictionaries of
+  `distinct_slots`.  Go evaluates it on every slot.
+- Why: a library computes the shape of a pairwise sum from the length
+  of the array alone; the arrays of a layer have few distinct lengths.
+- Where: `crates/superdb-runtime/src/expr/udf.rs` (`distinct_numbers`,
+  `set_recursive`), `crates/superdb-runtime/src/rungen/udf.rs`
+  (`compile_udf`, the builder's `recurses`).  Test:
+  `ztests/runtime/ztests/expr/function/udf-recursive-distinct-ints.yaml`.

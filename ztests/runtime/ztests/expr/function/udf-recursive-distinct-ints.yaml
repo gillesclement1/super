@@ -1,0 +1,17 @@
+# A function of one argument that reaches a recursion (g calls fib) is
+# evaluated once per distinct integer of a vector whose values repeat;
+# each row gets the result of its own value.
+script: |
+  super -s -c "fn fib(n): (n < 2 ? n : fib(n - 1) + fib(n - 2)) fn g(n): (fib(n) * 10) values 5, 3, 5, 5, 3, 10, 5, 0 | values g(this)"
+
+outputs:
+  - name: stdout
+    data: |
+      50
+      20
+      50
+      50
+      20
+      550
+      50
+      0

@@ -82,6 +82,9 @@ pub struct Builder {
     /// Whether a call compiled since [`Builder::parallel_work`] last
     /// cleared it binds named types from data (see there).
     binds_names: bool,
+    /// Whether a function body compiled since its caller cleared it makes
+    /// a recursive call (see [`Builder::compile_udf`]).
+    recurses: bool,
 }
 
 /// An operator to run on several threads, without its parent yet (see
@@ -115,6 +118,7 @@ impl Builder {
             progress: Arc::default(),
             nested: 0,
             binds_names: false,
+            recurses: false,
         }
     }
 

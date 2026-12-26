@@ -100,6 +100,9 @@ pub struct Udf {
     spread: Option<CompileBody>,
     /// The copies `spread` compiled.
     copies: Vec<BoxEval>,
+    /// Whether the body makes a recursive call, itself or in a function
+    /// it calls (see [`Udf::set_recursive`]).
+    recursive: bool,
 }
 
 /// The values of a vector [`Udf::call_base`] evaluates on its own thread
@@ -173,6 +176,7 @@ impl Udf {
             tag: None,
             spread: None,
             copies: Vec::new(),
+            recursive: false,
         }
     }
 
@@ -224,7 +228,8 @@ impl Function for Udf {
         }
         if self.params.len() == 1
             && self.depth <= MAX_STACK_DEPTH
-            && let Some((distinct, index)) = distinct_slots(&args[0])
+            && let Some((distinct, index)) =
+                distinct_slots(&args[0]).or_else(|| self.distinct_numbers(&args[0]))
         {
             // Once per distinct value: the body is a function of its
             // argument, so equal arguments give equal results.
@@ -370,6 +375,42 @@ impl Udf {
         };
         lock(&self.rctx.udf_memo).insert(tag, Arc::new(entry));
         Some(picked)
+    }
+
+    /// Marks the function as one whose body makes a recursive call, itself
+    /// or in a function it calls: a call on a vector of integers is then
+    /// evaluated once per distinct integer (see [`Udf::distinct_numbers`]).
+    pub fn set_recursive(&mut self) {
+        self.recursive = true;
+    }
+
+    /// For a function that recurses, the distinct values of a vector of
+    /// integers, as [`distinct_slots`] gives them, found by hashing (a
+    /// recursion costs far more per value than a hash).  `None` for any
+    /// other function or vector, or when fewer than half the slots are
+    /// saved.
+    fn distinct_numbers(&self, arg: &Any) -> Option<(Any, Vec<u32>)> {
+        if !self.recursive || arg.len() < 2 {
+            return None;
+        }
+        let Any::Int(v) = arg else {
+            return None;
+        };
+        let n = v.values.len();
+        let mut seen: HashMap<i64, u32> = HashMap::with_capacity(n.min(1024));
+        let mut first: Vec<u32> = Vec::new();
+        let mut index = Vec::with_capacity(n);
+        for (i, &x) in v.values.iter().enumerate() {
+            let p = *seen.entry(x).or_insert_with(|| {
+                first.push(i as u32);
+                (first.len() - 1) as u32
+            });
+            index.push(p);
+            if first.len() * 2 > n {
+                return None;
+            }
+        }
+        Some((superdb_vector::pick(arg, &first), index))
     }
 
     /// Lets the function evaluate its body on the values of a vector on
