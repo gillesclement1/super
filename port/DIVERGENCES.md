@@ -6599,3 +6599,21 @@ merging duplicate members.
 - Where: `crates/superdb-runtime/src/expr/index.rs`
   (`index_array_or_set`).  Test:
   `ztests/runtime/ztests/expr/index-const.yaml`.
+
+## runtime: the chunks of map's function are put back together without a builder
+
+- What: `map` evaluates its function on chunks of 32,768 elements (see
+  `crates/superdb-runtime/src/expr/chunked.rs`); when the chunks' results
+  are all of one type and plain (int and float values, arrays, sets,
+  records and named types of them), they are concatenated: values one
+  after the other, offsets shifted.  Anything else (a view, a constant, a
+  union, an error) goes through the general merge as before.  Results
+  are the same.
+- Why: the general merge writes every value into a builder; over the
+  3 million positions of 13,340 municipalities it took about a fifth of
+  the time of the map.
+- Where: `crates/superdb-vector/src/merge.rs` (`concat_plain`),
+  `crates/superdb-runtime/src/expr/chunked.rs` (`concat`).  Test:
+  `merge.rs` (`plain_vectors_one_after_the_other`); the chunks of
+  `map-fused-array.yaml` (100,000 positions) and
+  `ztests/runtime/ztests/expr/chunked/map-chunks.yaml` go through it.

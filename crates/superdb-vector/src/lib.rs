@@ -95,7 +95,7 @@ pub use ip::{Ip, ip_value};
 pub use kind::*;
 pub use labeled::{Control, Labeled, unlabel};
 pub use map::Map;
-pub use merge::{merge, merge_same_types};
+pub use merge::{concat_plain, merge, merge_same_types};
 pub use missing::Missing;
 pub use named::{Named, under};
 pub use net::{Net, net_value};

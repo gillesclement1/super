@@ -73,6 +73,9 @@ pub fn concat(vecs: Vec<Any>) -> Any {
     if vecs.len() == 1 {
         return vecs.into_iter().next().expect("one vector");
     }
+    if let Some(v) = superdb_vector::concat_plain(&vecs) {
+        return v;
+    }
     let mut tags = Vec::with_capacity(vecs.iter().map(|v| v.len() as usize).sum());
     for (k, v) in vecs.iter().enumerate() {
         tags.extend(std::iter::repeat_n(k as u32, v.len() as usize));
