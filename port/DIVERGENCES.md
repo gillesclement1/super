@@ -6617,3 +6617,17 @@ merging duplicate members.
   `merge.rs` (`plain_vectors_one_after_the_other`); the chunks of
   `map-fused-array.yaml` (100,000 positions) and
   `ztests/runtime/ztests/expr/chunked/map-chunks.yaml` go through it.
+
+## runtime: a number cast to its own type is itself
+
+- What: casting a vector of int64, float64 (or another number type) to
+  that same type, maybe under a view, a constant or a dictionary, gives
+  the vector back instead of reading and writing each value.  A named
+  type of a number is still cast (the name goes).  Results are the same.
+- Why: libraries write `x::float64` to accept ints and floats alike; on
+  floats each cast copied the values one by one.  In the centroid of the
+  13,340 municipalities, the casts of the edges' coordinates took about
+  an eighth of the time (profile).  With patches 40 and 41,
+  `st_centroid` on them went from 0.12 s to 0.11 s on 2 threads.
+- Where: `crates/superdb-runtime/src/expr/cast/mod.rs` (`to`,
+  `is_number_of_type`).  Test: `ztests/runtime/ztests/expr/cast/number-same-type.yaml`.

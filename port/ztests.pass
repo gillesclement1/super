@@ -831,6 +831,7 @@ runtime/ztests/expr/cast/none.yaml/3  0fb6a5a9
 runtime/ztests/expr/cast/null-named.yaml  f5ffdd12
 runtime/ztests/expr/cast/null-to-option.yaml/1  c416c727
 runtime/ztests/expr/cast/null-to-option.yaml/2  21f1b701
+runtime/ztests/expr/cast/number-same-type.yaml  8bdfa4bd
 runtime/ztests/expr/cast/record-to-map.yaml/2  12ffe5fa
 runtime/ztests/expr/cast/record-to-map.yaml/3  75d555fd
 runtime/ztests/expr/cast/record-to-map.yaml/4  4f85c18a

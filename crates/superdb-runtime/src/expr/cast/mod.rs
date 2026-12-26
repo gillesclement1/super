@@ -94,6 +94,10 @@ pub fn to(rctx: &Context, vec: &Any, typ: &Type) -> Any {
         return err_cast_failed(sctx, vec, typ, "type not yet implemented");
     }
     let id = typ.id();
+    if crate::expr::coerce::is_number(id) && is_number_of_type(vec, typ) {
+        // A number cast to its own type is itself.
+        return vec.clone();
+    }
     if crate::expr::coerce::is_number(id) {
         assemble(rctx, vec, typ, &mut |vec, index| {
             number::cast_to_number(rctx, vec, typ, index)
@@ -113,6 +117,23 @@ pub fn to(rctx: &Context, vec: &Any, typ: &Type) -> Any {
             _ => return err_cast_failed(sctx, vec, typ, ""),
         };
         assemble(rctx, vec, typ, &mut |vec, index| f(rctx, vec, index))
+    }
+}
+
+/// Whether `vec` holds numbers of type `typ` (not a named type of it),
+/// maybe under a view, a constant or a dictionary.
+fn is_number_of_type(vec: &Any, typ: &Type) -> bool {
+    let inner = match vec {
+        Any::View(v) => &v.any,
+        Any::Const(c) => &c.any,
+        Any::Dict(d) => &d.any,
+        v => v,
+    };
+    match inner {
+        Any::Float(f) => f.typ == *typ,
+        Any::Int(i) => i.typ == *typ,
+        Any::Uint(u) => u.typ == *typ,
+        _ => false,
     }
 }
 
