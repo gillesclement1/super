@@ -6431,3 +6431,18 @@ merging duplicate members.
   already exists", as superdb/super#7826 does.
 - Where: `crates/superdb-db/src/tables.rs` (`Store::add`); Go's
   `db/tables/store.go`.  Checked by `store` in `tables.rs`.
+
+## semantic: a function typed as another with the same parameters (Go bug, fixed in Rust)
+
+- What: the checker keeps the type of a user function's body for each
+  record of its arguments' types.  Go keys it by that record alone, so
+  a function whose parameters have the names and types of one checked
+  before gets that one's type: in `fn rec(s): ({y:s}) fn num(s): (s *
+  2.0) fn t(a): ({r:rec(a), b:num(a) < 3.0})`, `num(a)` is typed
+  `{y:float64}` and `t` fails with "type mismatch: {y:float64} <
+  float64".  Rust keys it by the function and the record.
+- Why: a function's type is that of its own body.
+- Where: `crates/superdb-compiler/src/semantic/checker.rs`
+  (`ck_call_func`); Go's `compiler/semantic/checker.go` (`callFunc`).
+  Test: `ztests/compiler/ztests/checker-func-types.yaml`.  Not yet
+  fixed in Go.
