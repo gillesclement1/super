@@ -6482,3 +6482,19 @@ merging duplicate members.
   the body), `crates/superdb-runtime/src/op/parallel.rs` (`in_worker`,
   `mark_worker`).  Tests: `marks_the_threads_it_spreads_on` and the
   script test `udf-once-per-value-spread.yaml`.
+
+## runtime: unnest slices only long outputs
+
+- What: the slices of "unnest gives its values a slice of rows at a
+  time" start at 65,536 rows (was 4,096) and aim at about 1,048,576
+  values (was 65,536): a vector whose rows unnest to fewer values than
+  that is unnested whole, as Go does; a longer one still a slice at a
+  time.
+- Why: the small slices cut ordinary vectors into many pieces, and the
+  operators downstream paid for each: `geo_knn` (20,000 queries against
+  300,000 points) went from 2.29 s to 3.42 s on 2 threads.  With these
+  sizes it is back to 2.32 s, and `geo_relate` stays bounded (1.3 to
+  1.5 GB, never the 2.6 GB of whole vectors).
+- Where: `crates/superdb-runtime/src/op/unnest.rs` (`UNNEST_OUT`,
+  `UNNEST_FIRST`).  Tests: `a_vector_of_few_values_is_unnested_whole`,
+  `a_long_vector_is_unnested_a_slice_at_a_time`.

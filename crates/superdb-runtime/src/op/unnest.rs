@@ -43,11 +43,11 @@ pub struct Unnest {
 /// time, the slices sized by how many values the last one gave, so the
 /// output, which can be many times longer than its input, is made a piece
 /// at a time.  (Go unnests a vector whole: see port/DIVERGENCES.md.)
-const UNNEST_OUT: u32 = 1 << 16;
+const UNNEST_OUT: u32 = 1 << 20;
 
 /// The rows of the first slice (see [`UNNEST_OUT`]), doubled while their
 /// values are few, up to [`UNNEST_ROWS`].
-const UNNEST_FIRST: u32 = 1 << 12;
+const UNNEST_FIRST: u32 = 1 << 16;
 
 /// The most rows of a slice.
 const UNNEST_ROWS: u32 = 1 << 20;
@@ -504,10 +504,25 @@ mod tests {
     }
 
     #[test]
+    fn a_vector_of_few_values_is_unnested_whole() {
+        // 20,000 rows of 21 values: under the first slice, one vector out.
+        let rctx = rctx();
+        let typ = rctx.sctx.lookup_type_array(&Type::INT64);
+        let n = 20_000i64;
+        let parent = Streams::boxed(vec![vec![ints(&(0..n).collect::<Vec<_>>())]]);
+        let mut u = Unnest::new(&rctx, parent, Box::new(Expand { typ }), "");
+        let mut lens = Vec::new();
+        while let Some(vec) = u.pull(false).unwrap() {
+            lens.push(vec.len());
+        }
+        assert_eq!(lens, vec![21 * n as u32]);
+    }
+
+    #[test]
     fn a_long_vector_is_unnested_a_slice_at_a_time() {
         let rctx = rctx();
         let typ = rctx.sctx.lookup_type_array(&Type::INT64);
-        let n = 100_000i64;
+        let n = 1_000_000i64;
         let parent = Streams::boxed(vec![vec![ints(&(0..n).collect::<Vec<_>>()), ints(&[n])]]);
         let mut u = Unnest::new(&rctx, parent, Box::new(Expand { typ }), "");
         let mut out = Vec::new();
