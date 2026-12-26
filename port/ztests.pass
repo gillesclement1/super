@@ -427,6 +427,7 @@ compiler/ztests/anycase-funcs.yaml  dffd264e
 compiler/ztests/call-less-op-subquery.yaml  c457dc55
 compiler/ztests/call-op.yaml  dc1607d1
 compiler/ztests/cast.yaml  d452cf79
+compiler/ztests/checker-func-types.yaml  91906404
 compiler/ztests/const-err.yaml  a631ee35
 compiler/ztests/const-from.yaml  f69eea83
 compiler/ztests/const-named-type.yaml  1990d212
@@ -524,6 +525,7 @@ compiler/ztests/record-literal.yaml  a5c054e9
 compiler/ztests/regexp-search.yaml  08fd3033
 compiler/ztests/remove-passops.yaml  ac46776f
 compiler/ztests/repeated-from-subquery.yaml  71bcb2e7
+compiler/ztests/scope-join-subquery.yaml  f88d9d17
 compiler/ztests/scoped-this.yaml  2a913649
 compiler/ztests/script-format.yaml  876118f5
 compiler/ztests/script.yaml  0c3249f0
@@ -1051,6 +1053,7 @@ runtime/ztests/expr/function/map-at.yaml/2  11add988
 runtime/ztests/expr/function/map-fused-array.yaml  f89fc368
 runtime/ztests/expr/function/map-fused-record.yaml  dd3a786d
 runtime/ztests/expr/function/map-fused-recursion.yaml  9c742e45
+runtime/ztests/expr/function/map-fused.yaml  3f7c9029
 runtime/ztests/expr/function/map-view.yaml  85f87f72
 runtime/ztests/expr/function/nameof.yaml  cfa0ba3d
 runtime/ztests/expr/function/nest_dotted.yaml/1  c2625510
