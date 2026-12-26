@@ -107,10 +107,18 @@ fn index_array_or_set(rctx: &Arc<Context>, vec: &Any, index_vec: &Any, base1: bo
     }
     let (offsets, vals) = array_or_set_contents(inner_vec);
     let mut errs = Vec::new();
-    let mut view_indexes = Vec::new();
+    let mut view_indexes = Vec::with_capacity(index_vec.len() as usize);
+    // An index that is a constant (a literal) is read once.
+    let konst = match superdb_vector::under(index_vec) {
+        Any::Const(c) => Some(int_value(&c.any, 0)),
+        _ => None,
+    };
     for i in 0..index_vec.len() {
         let idx = index.as_ref().map_or(i, |index| index[i as usize]) as usize;
-        let mut k = int_value(index_vec, i);
+        let mut k = match konst {
+            Some(k) => k,
+            None => int_value(index_vec, i),
+        };
         let start = offsets[idx];
         let len = i64::from(offsets[idx + 1]) - i64::from(start);
         if k < 0 {

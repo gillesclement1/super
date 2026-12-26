@@ -1,0 +1,15 @@
+# An index that is a literal is read once for the whole vector; its
+# results are those of an index read per value: negative from the end,
+# from 1 under pragma index_base, out of range an error.
+script: |
+  super -s -c 'values [[1,2,3],[4],[]] | unnest this | values {a:this[0], b:this[-1], c:this[2]}'
+  super -s -c 'pragma index_base = 1 values [[1,2,3],[4]] | unnest this | values {a:this[1], b:this[3]}'
+
+outputs:
+  - name: stdout
+    data: |
+      {a:1,b:3,c:3}
+      {a:4,b:4,c:error({message:"index out of range",on:2})}
+      {a:error({message:"index out of range",on:0}),b:error({message:"index out of range",on:-1}),c:error({message:"index out of range",on:2})}
+      {a:1,b:3}
+      {a:4,b:error({message:"index out of range",on:3})}

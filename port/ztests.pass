@@ -508,6 +508,7 @@ compiler/ztests/par-sort-and-head-or-tail.yaml  9e8e5ec5
 compiler/ztests/par-switch.yaml  6ab1fead
 compiler/ztests/par-ts.yaml  c5bb5aa5
 compiler/ztests/par-values.yaml  55c3c7d9
+compiler/ztests/path-index-const.yaml  44b12fde
 compiler/ztests/path-index.yaml  90e12e8b
 compiler/ztests/pragma-index-base-index.yaml  665857dc
 compiler/ztests/pragma-index-base-slice.yaml  7213a9d4
@@ -1189,6 +1190,7 @@ runtime/ztests/expr/in.yaml/2  89396b69
 runtime/ztests/expr/in.yaml/3  6994f0ab
 runtime/ztests/expr/in.yaml/4  f29028a2
 runtime/ztests/expr/in.yaml/5  f1199e88
+runtime/ztests/expr/index-const.yaml  86778914
 runtime/ztests/expr/index-deunion-vector.yaml  f51827e8
 runtime/ztests/expr/index-empty.yaml  a1cdcb7e
 runtime/ztests/expr/index-type.yaml/1  30ca9e1c

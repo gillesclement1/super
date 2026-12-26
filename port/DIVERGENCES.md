@@ -6587,3 +6587,15 @@ merging duplicate members.
   (`Part`, `Fused::new_list`, `eval_list`, `flat_list`).  Tests:
   `fused.rs` (`an_array_of_fixed_length`),
   `ztests/runtime/ztests/expr/function/map-fused-array.yaml`.
+
+## runtime: an index that is a literal is read once
+
+- What: indexing an array or a set by a constant (`p[0]`, `p[-1]`)
+  reads the index once for the vector instead of once per value.
+  Results are the same, errors included.
+- Why: the index was read through the constant vector for each of the
+  values: about a fifth of the time of `[p[0] + dx, p[1] + dy]` over the
+  positions of a geometry.
+- Where: `crates/superdb-runtime/src/expr/index.rs`
+  (`index_array_or_set`).  Test:
+  `ztests/runtime/ztests/expr/index-const.yaml`.
