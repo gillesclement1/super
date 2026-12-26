@@ -1,0 +1,24 @@
+# A query that begins with a declaration is a scope whose body follows the
+# file arguments: a join's subquery after it reads its own input once, and
+# the file arguments go to the join's left side only (Go gives the
+# subquery the file arguments too, so it reads side.sup once per row of
+# in.sup: 6 rows here instead of 2).
+script: |
+  super -s -c "op o: ( values this ) o | join (from side.sup) as {a, b} on a.k == b.k | values {k:a.k, v:b.v} | sort k" in.sup
+
+inputs:
+  - name: in.sup
+    data: |
+      {k:1}
+      {k:2}
+      {k:3}
+  - name: side.sup
+    data: |
+      {k:1,v:"x"}
+      {k:2,v:"y"}
+
+outputs:
+  - name: stdout
+    data: |
+      {k:1,v:"x"}
+      {k:2,v:"y"}

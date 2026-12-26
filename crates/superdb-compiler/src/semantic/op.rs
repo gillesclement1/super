@@ -46,7 +46,13 @@ fn push(mut seq: Seq, op: sem::Op) -> Seq {
 
 impl Translator {
     pub fn seq(&mut self, input: &[ast::Op], typ: Type) -> (Seq, Type) {
-        let mut seq = Seq::new();
+        self.seq_after(input, Seq::new(), typ)
+    }
+
+    /// [`Translator::seq`] with the ops of `input` after those of `seq`,
+    /// their parent.
+    fn seq_after(&mut self, input: &[ast::Op], seq: Seq, typ: Type) -> (Seq, Type) {
+        let mut seq = seq;
         let mut typ = typ;
         let mut input = input;
         while !input.is_empty() {
@@ -934,10 +940,15 @@ impl Translator {
         })
     }
 
-    fn scope_op(&mut self, op: &ast::ScopeOp, in_type: &Type) -> (Seq, Type) {
+    /// The body of a scope follows `parent`, so the ops in it that take
+    /// their parent in (a join's subquery, whose fork holds the parent in
+    /// its first path) see it, as they would without the scope.  (Go
+    /// translates the body alone and appends it to its parent: see
+    /// port/DIVERGENCES.md.)
+    fn scope_op(&mut self, op: &ast::ScopeOp, parent: Seq, in_type: &Type) -> (Seq, Type) {
         self.scope = Scope::new(Some(self.scope.clone()));
         self.decls(&op.decls);
-        let out = self.seq(&op.body, in_type.clone());
+        let out = self.seq_after(&op.body, parent, in_type.clone());
         self.exit_scope();
         out
     }
@@ -1288,12 +1299,7 @@ impl Translator {
                 let typ = self.ck_fuse(&types);
                 (seq, typ)
             }
-            ast::Op::ScopeOp(o) => {
-                let (ops, typ) = self.scope_op(o, in_type);
-                let mut seq = seq;
-                seq.extend(ops);
-                (seq, typ)
-            }
+            ast::Op::ScopeOp(o) => self.scope_op(o, seq, in_type),
             ast::Op::SwitchOp(o) => {
                 let (seq, types) = self.switch_op(o, seq, in_type);
                 let typ = self.ck_fuse(&types);
