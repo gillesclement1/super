@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use superdb_dag as dag;
 
 use super::Builder;
-use crate::expr::fused::{ArithOp, CmpOp, Fused, Op, Part};
+use crate::expr::fused::{ArithOp, CmpOp, Fused, MathFn, Op, Part};
 
 /// The deepest the functions of a lambda are inlined.
 const MAX_INLINE: usize = 64;
@@ -225,6 +225,19 @@ impl Fuser<'_> {
             }
             Expr::BinaryExpr(b) => {
                 let (l, r) = (b.lhs.as_ref()?, b.rhs.as_ref()?);
+                // A path compared with a string literal (the kind of a
+                // record, say) is a leaf: a bool of the element.
+                if matches!(b.op.as_str(), "==" | "!=") && (is_string_lit(l) || is_string_lit(r)) {
+                    let x = elem_expr(e, env)?;
+                    let Expr::BinaryExpr(xb) = &x else {
+                        return None;
+                    };
+                    let (xl, xr) = (xb.lhs.as_ref()?, xb.rhs.as_ref()?);
+                    if !((is_path(xl) && is_string_lit(xr)) || (is_string_lit(xl) && is_path(xr))) {
+                        return None;
+                    }
+                    return Some(self.leaf(x));
+                }
                 let arith = match b.op.as_str() {
                     "+" => Some(ArithOp::Add),
                     "-" => Some(ArithOp::Sub),
@@ -321,6 +334,28 @@ impl Fuser<'_> {
             Some(s.push(op(a)))
         };
         match call.tag.as_str() {
+            "sin" => one(self, |a| Op::Math(MathFn::Sin, a)),
+            "cos" => one(self, |a| Op::Math(MathFn::Cos, a)),
+            "tan" => one(self, |a| Op::Math(MathFn::Tan, a)),
+            "asin" => one(self, |a| Op::Math(MathFn::Asin, a)),
+            "acos" => one(self, |a| Op::Math(MathFn::Acos, a)),
+            "atan" => one(self, |a| Op::Math(MathFn::Atan, a)),
+            "exp" => one(self, |a| Op::Math(MathFn::Exp, a)),
+            "log" => one(self, |a| Op::Math(MathFn::Log, a)),
+            "floor" => one(self, Op::Floor),
+            "ceil" => one(self, Op::Ceil),
+            "atan2" | "pow" => {
+                let [a, b] = call.args.as_slice() else {
+                    return None;
+                };
+                let (a, b) = (self.op(a, env)?, self.op(b, env)?);
+                Some(self.push(if call.tag == "atan2" {
+                    Op::Atan2(a, b)
+                } else {
+                    Op::Pow(a, b)
+                }))
+            }
+            "pi" if call.args.is_empty() => Some(self.push(Op::Float(std::f64::consts::PI))),
             "round" => one(self, Op::Round),
             "abs" => one(self, Op::Abs),
             "sqrt" => one(self, Op::Sqrt),
@@ -367,6 +402,11 @@ fn is_path(e: &dag::Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether `e` is a string literal.
+fn is_string_lit(e: &dag::Expr) -> bool {
+    matches!(e, dag::Expr::PrimitiveExpr(p) if p.value.starts_with('"'))
 }
 
 /// Whether `e` is a path or a slice of one by literals (`p[2:]`).

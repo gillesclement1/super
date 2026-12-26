@@ -6673,3 +6673,17 @@ merging duplicate members.
   0.55 s to 0.46 s on 14.
 - Where: `crates/superdb-runtime/src/expr/function/math.rs`
   (`float64s`).  Test: `math.rs` (`float64s_of_each_kind`).
+
+## runtime: a fused lambda calls math functions and compares a path with a string
+
+- What: the lambda of `map` or `map_at` evaluated in one pass may call
+  `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `log`, `atan2`,
+  `pow`, `floor`, `ceil` and `pi` (Go's math, as the functions compute
+  it; a NaN made of a number, or `log` of a number <= 0, gives the
+  lambda back to the usual evaluation, which gives the error), and may
+  compare a path with a string literal (`kind == "Polygon"`), a leaf.
+- Why: the geodesic and projection functions of a library are made of
+  these; they were left out of the fused program.
+- Where: `crates/superdb-runtime/src/rungen/fuse.rs` (`call`, `op`),
+  `crates/superdb-runtime/src/expr/fused.rs` (`Op::Math`, `Atan2`,
+  `Pow`, `Floor`, `Ceil`).

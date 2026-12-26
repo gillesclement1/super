@@ -52,6 +52,44 @@ pub enum Op {
     /// `least(...)` and `greatest(...)` of ints or of floats.
     Least(Vec<usize>),
     Greatest(Vec<usize>),
+    /// `sin`, `cos`, ... of an int or a float, a float (Go's math, as the
+    /// functions compute it).
+    Math(MathFn, usize),
+    /// `atan2(y, x)` and `pow(x, y)` of ints or floats, a float.
+    Atan2(usize, usize),
+    Pow(usize, usize),
+    /// `floor` and `ceil`: an int as it is, a float rounded.
+    Floor(usize),
+    Ceil(usize),
+}
+
+/// The functions of one number of [`Op::Math`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MathFn {
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+    Exp,
+    Log,
+}
+
+impl MathFn {
+    fn f(self) -> fn(f64) -> f64 {
+        use super::function::math::gomath;
+        match self {
+            MathFn::Sin => gomath::sin,
+            MathFn::Cos => gomath::cos,
+            MathFn::Tan => gomath::tan,
+            MathFn::Asin => gomath::asin,
+            MathFn::Acos => gomath::acos,
+            MathFn::Atan => gomath::atan,
+            MathFn::Exp => gomath::exp,
+            MathFn::Log => gomath::log,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -453,6 +491,18 @@ impl Fused {
                     Ty::B => return None,
                     _ => Ty::I,
                 },
+                Op::Math(_, a) => match t[*a] {
+                    Ty::B => return None,
+                    _ => Ty::F,
+                },
+                Op::Atan2(a, b) | Op::Pow(a, b) => match (t[*a], t[*b]) {
+                    (Ty::B, _) | (_, Ty::B) => return None,
+                    _ => Ty::F,
+                },
+                Op::Floor(a) | Op::Ceil(a) => match t[*a] {
+                    Ty::B => return None,
+                    ty => ty,
+                },
                 Op::Least(args) | Op::Greatest(args) => {
                     let first = t[*args.first()?];
                     if first == Ty::B || args.iter().any(|a| t[*a] != first) {
@@ -579,6 +629,46 @@ impl Fused {
                     }
                     _ => return None,
                 },
+                Op::Math(m, a) => {
+                    let x = floats_of(&cols[*a])?;
+                    let f = m.f();
+                    let out: Vec<f64> = x.iter().map(|v| f(*v)).collect();
+                    // The function gives an error where it makes a NaN of a
+                    // number (log: of a number <= 0): left to it.
+                    if *m == MathFn::Log {
+                        if x.iter().any(|v| *v <= 0.0) {
+                            return None;
+                        }
+                    } else if out
+                        .iter()
+                        .zip(x.iter())
+                        .any(|(o, v)| o.is_nan() && !v.is_nan())
+                    {
+                        return None;
+                    }
+                    Col::F(out)
+                }
+                Op::Atan2(a, b) | Op::Pow(a, b) => {
+                    let (x, y) = (floats_of(&cols[*a])?, floats_of(&cols[*b])?);
+                    let f: fn(f64, f64) -> f64 = if matches!(op, Op::Atan2(..)) {
+                        super::function::math::gomath::atan2
+                    } else {
+                        super::function::math::gomath::pow
+                    };
+                    Col::F(x.iter().zip(y.iter()).map(|(p, q)| f(*p, *q)).collect())
+                }
+                Op::Floor(a) | Op::Ceil(a) => match &cols[*a] {
+                    Col::I(x) => Col::I(x.clone()),
+                    Col::F(x) => {
+                        let f: fn(f64) -> f64 = if matches!(op, Op::Floor(_)) {
+                            f64::floor
+                        } else {
+                            f64::ceil
+                        };
+                        Col::F(x.iter().map(|v| f(*v)).collect())
+                    }
+                    _ => return None,
+                },
                 Op::Least(args) | Op::Greatest(args) => {
                     let least = matches!(op, Op::Least(_));
                     match &cols[args[0]] {
@@ -623,6 +713,18 @@ impl Fused {
             cols.push(col);
         }
         Some(cols)
+    }
+}
+
+/// The values of an int or float column as floats (an int as the math
+/// functions read it).
+fn floats_of(c: &Col) -> Option<std::borrow::Cow<'_, [f64]>> {
+    match c {
+        Col::F(x) => Some(std::borrow::Cow::Borrowed(&x[..])),
+        Col::I(x) => Some(std::borrow::Cow::Owned(
+            x.iter().map(|v| *v as f64).collect(),
+        )),
+        Col::B(_) => None,
     }
 }
 
